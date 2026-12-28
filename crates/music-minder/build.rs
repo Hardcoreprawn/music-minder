@@ -32,7 +32,7 @@ fn windows_build() {
 
     // Compile the resources
     if let Err(e) = res.compile() {
-        eprintln!("Failed to compile Windows resources: {}", e);
+        eprintln!("Failed to compile Windows resources: {e}");
         // Don't fail the build - icon is optional
     }
 }

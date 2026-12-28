@@ -189,13 +189,13 @@ pub fn loading_indicator<'a>(
                 )
                 .width(Length::Fixed(24.0))
                 .center_x(Length::Fixed(24.0)),
-                Space::with_width(spacing::SM),
+                Space::new().width(spacing::SM),
                 text(message)
                     .size(typography::SIZE_BODY)
                     .color(color::TEXT_PRIMARY),
             ]
             .align_y(iced::Alignment::Center),
-            Space::with_height(spacing::XS),
+            Space::new().height(spacing::XS),
             text(detail)
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_MUTED),
@@ -211,7 +211,7 @@ pub fn loading_indicator<'a>(
                 )
                 .width(Length::Fixed(24.0))
                 .center_x(Length::Fixed(24.0)),
-                Space::with_width(spacing::SM),
+                Space::new().width(spacing::SM),
                 text(message)
                     .size(typography::SIZE_BODY)
                     .color(color::TEXT_PRIMARY),
@@ -249,7 +249,7 @@ pub fn loading_state_large<'a>(
 
     let mut content = column![
         icon_sized(context_icon, 32).color(color::TEXT_MUTED),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         row![
             container(
                 text(spinner)
@@ -258,7 +258,7 @@ pub fn loading_state_large<'a>(
             )
             .width(Length::Fixed(32.0))
             .center_x(Length::Fixed(32.0)),
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             text(message)
                 .size(typography::SIZE_HEADING)
                 .color(color::TEXT_PRIMARY),
@@ -269,7 +269,7 @@ pub fn loading_state_large<'a>(
     .spacing(0);
 
     if let Some(detail) = detail {
-        content = content.push(Space::with_height(spacing::SM));
+        content = content.push(Space::new().height(spacing::SM));
         content = content.push(
             text(detail)
                 .size(typography::SIZE_BODY)

@@ -249,7 +249,7 @@ pub mod mocks {
                 return Err(err.clone());
             }
             Ok(CoverArt {
-                url: format!("https://coverart.example.com/{}", release_id),
+                url: format!("https://coverart.example.com/{release_id}"),
                 data: vec![0u8; 100], // Placeholder image data
                 mime_type: "image/jpeg".to_string(),
             })

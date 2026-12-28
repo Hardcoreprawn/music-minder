@@ -21,7 +21,7 @@ pub fn enrichment_section(state: &LoadedState) -> Element<'_, Message> {
     let tool_status: Element<Message> = if e.fpcalc_available {
         row![
             icon_sized(icons::CIRCLE_CHECK, typography::SIZE_SMALL).color(color::SUCCESS),
-            Space::with_width(spacing::XS),
+            Space::new().width(spacing::XS),
             text("fpcalc ready")
                 .size(typography::SIZE_SMALL)
                 .color(color::SUCCESS)
@@ -31,7 +31,7 @@ pub fn enrichment_section(state: &LoadedState) -> Element<'_, Message> {
     } else {
         row![
             icon_sized(icons::CIRCLE_XMARK, typography::SIZE_SMALL).color(color::ERROR),
-            Space::with_width(spacing::XS),
+            Space::new().width(spacing::XS),
             text("fpcalc missing")
                 .size(typography::SIZE_SMALL)
                 .color(color::ERROR)
@@ -104,19 +104,19 @@ pub fn enrichment_section(state: &LoadedState) -> Element<'_, Message> {
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_SECONDARY),
             if let Some(year) = track.year {
-                text(format!("Year: {}", year))
+                text(format!("Year: {year}"))
                     .size(typography::SIZE_SMALL)
                     .color(color::TEXT_SECONDARY)
             } else {
                 text("").size(typography::SIZE_SMALL)
             },
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             write_btn,
         ]
         .spacing(spacing::XS)
         .into()
     } else if let Some(ref err) = e.last_error {
-        text(format!("Error: {}", err))
+        text(format!("Error: {err}"))
             .size(typography::SIZE_SMALL)
             .color(color::ERROR)
             .into()
@@ -128,17 +128,17 @@ pub fn enrichment_section(state: &LoadedState) -> Element<'_, Message> {
         text("Identify Track")
             .size(typography::SIZE_HEADING)
             .color(color::TEXT_PRIMARY),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         tool_status,
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         api_key_input,
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         text(selected_text)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_MUTED),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         identify_btn,
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         result_view,
     ]
     .spacing(0)

@@ -15,6 +15,8 @@ pub struct Resampler {
     input_buffer: Vec<Vec<f32>>,
     /// Minimum samples needed for resampling
     chunk_size: usize,
+    total_input_frames: usize,
+    produced_output_frames: usize,
 }
 
 impl Resampler {
@@ -33,6 +35,8 @@ impl Resampler {
                 channels,
                 input_buffer: vec![Vec::new(); channels],
                 chunk_size: 0,
+                total_input_frames: 0,
+                produced_output_frames: 0,
             };
         }
 
@@ -63,6 +67,8 @@ impl Resampler {
             channels,
             input_buffer: vec![Vec::new(); channels],
             chunk_size,
+            total_input_frames: 0,
+            produced_output_frames: 0,
         }
     }
 
@@ -85,6 +91,8 @@ impl Resampler {
         let Some(ref mut resampler) = self.resampler else {
             return input.to_vec();
         };
+
+        self.total_input_frames += input.len() / self.channels;
 
         // Deinterleave input into per-channel buffers
         for (i, sample) in input.iter().enumerate() {
@@ -109,6 +117,7 @@ impl Resampler {
                     // Interleave output
                     if !resampled.is_empty() && !resampled[0].is_empty() {
                         let frames = resampled[0].len();
+                        self.produced_output_frames += frames;
                         for frame in 0..frames {
                             for ch in &resampled {
                                 output.push(ch[frame]);
@@ -128,41 +137,63 @@ impl Resampler {
     /// Flush any remaining samples in the buffer.
     /// Call this at end of stream.
     pub fn flush(&mut self) -> Vec<f32> {
+        let ratio = self.ratio();
         let Some(ref mut resampler) = self.resampler else {
             return Vec::new();
         };
 
         // Pad remaining samples to chunk size
-        let remaining = self.input_buffer[0].len();
-        if remaining == 0 {
-            return Vec::new();
-        }
-
-        let pad_needed = self.chunk_size - remaining;
-        for ch_buf in &mut self.input_buffer {
-            ch_buf.extend(std::iter::repeat_n(0.0, pad_needed));
-        }
-
-        // Process final chunk
-        let input_chunks: Vec<Vec<f32>> = self.input_buffer.drain(..).collect();
-        self.input_buffer = vec![Vec::new(); self.channels];
-
         let mut output = Vec::new();
-        match resampler.process(&input_chunks, None) {
-            Ok(resampled) => {
-                if !resampled.is_empty() && !resampled[0].is_empty() {
-                    // Only take the non-padded portion
-                    let expected_frames = (remaining as f64 * self.ratio()).ceil() as usize;
-                    let frames = resampled[0].len().min(expected_frames);
+        let expected_frames = (self.total_input_frames as f64 * ratio).ceil() as usize;
+        let remaining = self.input_buffer[0].len();
+        if remaining > 0 {
+            let pad_needed = self.chunk_size - remaining;
+            for ch_buf in &mut self.input_buffer {
+                ch_buf.extend(std::iter::repeat_n(0.0, pad_needed));
+            }
+
+            let input_chunks =
+                std::mem::replace(&mut self.input_buffer, vec![Vec::new(); self.channels]);
+
+            match resampler.process(&input_chunks, None) {
+                Ok(resampled) => {
+                    if !resampled.is_empty() && !resampled[0].is_empty() {
+                        let frames = resampled[0]
+                            .len()
+                            .min(expected_frames.saturating_sub(self.produced_output_frames));
+                        for frame in 0..frames {
+                            for ch in &resampled {
+                                output.push(ch[frame]);
+                            }
+                        }
+                        self.produced_output_frames += frames;
+                    }
+                }
+                Err(e) => tracing::warn!("Resampling flush error: {}", e),
+            }
+        }
+
+        // FftFixedIn can retain part of the last fixed-size input chunk
+        // internally. Push zero padding through it, but discard output beyond
+        // the number of frames represented by real input.
+        let mut frames_needed = expected_frames.saturating_sub(self.produced_output_frames);
+        while frames_needed > 0 {
+            match resampler.process_partial::<Vec<f32>>(None, None) {
+                Ok(resampled) if !resampled.is_empty() && !resampled[0].is_empty() => {
+                    let frames = resampled[0].len().min(frames_needed);
                     for frame in 0..frames {
                         for ch in &resampled {
                             output.push(ch[frame]);
                         }
                     }
+                    self.produced_output_frames += frames;
+                    frames_needed -= frames;
                 }
-            }
-            Err(e) => {
-                tracing::warn!("Resampling flush error: {}", e);
+                Ok(_) => break,
+                Err(e) => {
+                    tracing::warn!("Resampling tail flush error: {}", e);
+                    break;
+                }
             }
         }
 
@@ -174,6 +205,8 @@ impl Resampler {
         for ch_buf in &mut self.input_buffer {
             ch_buf.clear();
         }
+        self.total_input_frames = 0;
+        self.produced_output_frames = 0;
         if let Some(ref mut resampler) = self.resampler {
             resampler.reset();
         }

@@ -60,7 +60,7 @@ pub fn handle_track_detail(s: &mut LoadedState, msg: Message) -> Task<Message> {
                 s.track_detail.full_metadata = Some(full);
             }
             Err(e) => {
-                s.track_detail.error = Some(format!("Failed to read metadata: {}", e));
+                s.track_detail.error = Some(format!("Failed to read metadata: {e}"));
             }
         },
 
@@ -183,7 +183,7 @@ pub fn handle_track_detail(s: &mut LoadedState, msg: Message) -> Task<Message> {
             match result {
                 Ok(count) => {
                     s.track_detail.tags_written = true;
-                    s.status_message = format!("✓ Tags written ({} fields updated)", count);
+                    s.status_message = format!("✓ Tags written ({count} fields updated)");
 
                     // Refresh the file metadata to show updated values
                     if let Some(index) = s.track_detail.track_index
@@ -210,7 +210,7 @@ pub fn handle_track_detail(s: &mut LoadedState, msg: Message) -> Task<Message> {
                     }
                 }
                 Err(e) => {
-                    s.track_detail.error = Some(format!("Failed to write tags: {}", e));
+                    s.track_detail.error = Some(format!("Failed to write tags: {e}"));
                 }
             }
         }

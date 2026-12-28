@@ -7,6 +7,7 @@ use iced::Task;
 
 use super::super::messages::Message;
 use super::super::state::{ActivePane, DragInfo, FocusedList, LoadedState};
+use crate::ui::views::helpers::{LIBRARY_SCROLL_ID, selection_scroll_target};
 
 /// Handle selection-related messages.
 pub fn handle_selection(s: &mut LoadedState, message: Message) -> Task<Message> {
@@ -17,12 +18,14 @@ pub fn handle_selection(s: &mut LoadedState, message: Message) -> Task<Message> 
             if count == 0 {
                 return Task::none();
             }
-            s.library_selection = Some(match s.library_selection {
+            let index = match s.library_selection {
                 None => 0,    // Start at first item
                 Some(0) => 0, // Stay at top
                 Some(i) => i.saturating_sub(1),
-            });
+            };
+            super::super::cloud::select_library(s, Some(index));
             tracing::debug!(target: "ui::selection", "Library selection: {:?}", s.library_selection);
+            return scroll_library_selection(s);
         }
 
         Message::LibrarySelectNext => {
@@ -32,18 +35,20 @@ pub fn handle_selection(s: &mut LoadedState, message: Message) -> Task<Message> 
                 return Task::none();
             }
             let max_idx = count.saturating_sub(1);
-            s.library_selection = Some(match s.library_selection {
+            let index = match s.library_selection {
                 None => 0, // Start at first item
                 Some(i) => (i + 1).min(max_idx),
-            });
+            };
+            super::super::cloud::select_library(s, Some(index));
             tracing::debug!(target: "ui::selection", "Library selection: {:?}", s.library_selection);
+            return scroll_library_selection(s);
         }
 
         Message::LibrarySelectIndex(idx) => {
             s.focused_list = FocusedList::Library;
             let count = visible_library_count(s);
             if idx < count {
-                s.library_selection = Some(idx);
+                super::super::cloud::select_library(s, Some(idx));
             }
         }
 
@@ -84,6 +89,14 @@ pub fn handle_selection(s: &mut LoadedState, message: Message) -> Task<Message> 
         }
 
         Message::PlaySelected => {
+            if s.focused_list == FocusedList::Library
+                && let Some(index) = s.library_selection
+                && let Some(identity) = super::super::cloud::identity_at(s, index)
+            {
+                return Task::done(Message::Cloud(super::super::cloud::CloudMessage::Play(
+                    identity, false,
+                )));
+            }
             // Play the selected track based on current focus and pane
             match (s.active_pane, s.focused_list) {
                 (ActivePane::Library, FocusedList::Library) => {
@@ -136,6 +149,7 @@ pub fn handle_selection(s: &mut LoadedState, message: Message) -> Task<Message> 
         }
 
         Message::QueueMoveUp => {
+            s.output.supersede();
             // Move selected queue item up one position
             if let Some(idx) = s.queue_selection
                 && let Some(player) = &mut s.player
@@ -147,6 +161,7 @@ pub fn handle_selection(s: &mut LoadedState, message: Message) -> Task<Message> 
         }
 
         Message::QueueMoveDown => {
+            s.output.supersede();
             // Move selected queue item down one position
             if let Some(idx) = s.queue_selection
                 && let Some(player) = &mut s.player
@@ -225,6 +240,7 @@ pub fn handle_selection(s: &mut LoadedState, message: Message) -> Task<Message> 
         }
 
         Message::QueueDragEnd => {
+            s.output.supersede();
             // Complete the drop - reorder the queue
             if let Some(drag) = s.queue_drag.dragging.take()
                 && let Some(target) = s.queue_drag.drop_target.take()
@@ -257,13 +273,22 @@ pub fn handle_selection(s: &mut LoadedState, message: Message) -> Task<Message> 
     Task::none()
 }
 
+fn scroll_library_selection(s: &mut LoadedState) -> Task<Message> {
+    if let Some(index) = s.library_selection
+        && let Some(y) = selection_scroll_target(index, s.scroll_offset, s.viewport_height)
+    {
+        s.scroll_offset = y;
+        return iced::widget::operation::scroll_to(
+            LIBRARY_SCROLL_ID,
+            iced::widget::operation::AbsoluteOffset { x: 0.0, y },
+        );
+    }
+    Task::none()
+}
+
 /// Get count of visible library items (filtered or all)
 fn visible_library_count(s: &LoadedState) -> usize {
-    if s.filtered_indices.is_empty() && s.search_query.is_empty() {
-        s.tracks.len()
-    } else {
-        s.filtered_indices.len()
-    }
+    s.library_entries.len()
 }
 
 /// Get count of items in queue
@@ -274,15 +299,8 @@ fn queue_count(s: &LoadedState) -> usize {
 /// Convert a library selection index to the actual track index
 /// (handles filtered vs unfiltered state)
 fn library_selection_to_track_index(s: &LoadedState, sel_idx: usize) -> Option<usize> {
-    if s.filtered_indices.is_empty() && s.search_query.is_empty() {
-        // No filtering - selection index IS the track index
-        if sel_idx < s.tracks.len() {
-            Some(sel_idx)
-        } else {
-            None
-        }
-    } else {
-        // Filtering active - look up in filtered_indices
-        s.filtered_indices.get(sel_idx).copied()
+    match s.library_entries.get(sel_idx)? {
+        super::super::cloud::LibraryEntry::Local(index) => Some(*index),
+        super::super::cloud::LibraryEntry::Cloud(_) => None,
     }
 }

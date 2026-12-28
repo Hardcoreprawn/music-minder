@@ -350,7 +350,7 @@ pub fn assess_quality(
     };
 
     if has_generic(title)
-        || artist.map(&has_generic).unwrap_or(false)
+        || artist.map(has_generic).unwrap_or(false)
         || album.map(has_generic).unwrap_or(false)
     {
         flags |= QualityFlags::GENERIC_METADATA;

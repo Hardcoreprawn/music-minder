@@ -6,6 +6,36 @@ Music Minder is a cross-platform desktop music player written in Rust. It manage
 
 ## Core Principles
 
+### Dependency modernization
+
+The workspace declares Rust 1.88 as its minimum supported version. Iced 0.14
+uses a boot function in `application`, a separate `.title(...)`, and `.run()`.
+Focus and scroll tasks use `widget::operation`; checkbox labels use `.label(...)`.
+Pixel spacing, layout, and typography constants use `f32`, supported by
+Iced 0.14's `Pixels`, `Length`, and `Padding` conversions, without changing their values.
+Progress bars use `.girth(...)` for thickness; dropdown states retain hover data.
+Background subscriptions use `Subscription::run_with` builders, with stable
+operation identifiers independent of pool handles and transient inputs, preserving
+their existing start/stop lifecycle. Playback timing and keyboard capture rules
+remain unchanged.
+
+Artwork handles are created when cover data resolves, not inside views: Iced's
+in-memory handles have unique renderer cache identities. The footer and Now
+Playing pane share that handle across scan, position, and telemetry updates.
+In-flight requests for the same local track are deduplicated. A subsequent
+explicit reload refreshes artwork without clearing the displayed handle;
+unchanged bytes retain its identity and changed bytes replace it.
+New track keys still clear it and reject stale results. The footer bounds
+metadata to its available column width, grows with wrapped text, and wraps
+control groups into additional rows in narrow logical-pixel windows instead of
+clipping them to a fixed height.
+
+Reqwest 0.13 disables default features and enables `rustls` (formerly
+`rustls-tls`), `json`, `gzip`, `form`, `query`, and `stream`. Form/query helpers
+are now separately feature-gated; streaming reads remain outside audio callbacks.
+SQLx stays on 0.8.6 with existing SQLite/runtime features: verified SQLx 0.9.1
+requires Rust 1.94 and is not compatible with the current supported toolchain.
+
 ### 🎵 Audio-First Design
 
 **The primary goal is excellent audio playback.** Everything else (UI, metadata, organization) exists to support the listening experience. This means:
@@ -67,9 +97,9 @@ Music Minder is a cross-platform desktop music player written in Rust. It manage
 ## Tech Stack
 
 - **Language**: Rust (2024 edition)
-- **GUI Framework**: [Iced 0.13](https://github.com/iced-rs/iced) (Cross-platform, type-safe, Elm-inspired)
+- **GUI Framework**: [Iced 0.14](https://github.com/iced-rs/iced) (Cross-platform, type-safe, Elm-inspired; Rust 1.88 MSRV)
 - **Audio Playback**: `cpal` (platform audio), `symphonia` (decoding), `rubato` (resampling)
-- **Database**: SQLite via `sqlx` for library indexing
+- **Database**: SQLite via `sqlx` 0.8.6 for library indexing (0.9 deferred: Rust 1.94 required)
 - **Audio Metadata**: `lofty` for reading/writing tags
 - **Async Runtime**: `tokio`
 

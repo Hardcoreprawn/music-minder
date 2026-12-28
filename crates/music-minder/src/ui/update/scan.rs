@@ -41,7 +41,7 @@ pub fn handle_scan(s: &mut LoadedState, msg: &Message) -> Task<Message> {
                     );
                 }
                 library::ScanEvent::Error(path, err) => {
-                    s.status_message = format!("Error scanning {:?}: {}", path, err);
+                    s.status_message = format!("Error scanning {path:?}: {err}");
                 }
             }
             Task::none()

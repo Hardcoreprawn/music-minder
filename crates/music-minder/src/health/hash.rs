@@ -57,7 +57,7 @@ pub fn compute_file_hash(path: &Path) -> std::io::Result<String> {
     }
 
     let result = hasher.finalize();
-    Ok(format!("{:x}", result))
+    Ok(format!("{result:x}"))
 }
 
 #[cfg(test)]

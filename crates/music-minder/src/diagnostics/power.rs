@@ -1,7 +1,7 @@
 //! Power Plan Diagnostics
 //!
-//! Windows power plans affect CPU frequency scaling and latency.
-//! For audio work, "High Performance" or "Ultimate Performance" is recommended.
+//! Windows power plans affect CPU frequency scaling, but the active plan alone
+//! does not establish whether audio playback has a problem.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +14,7 @@ pub struct PowerInfo {
     pub scheme_guid: String,
     /// Friendly name of the power scheme
     pub scheme_name: String,
-    /// Whether this is considered optimal for audio
+    /// Whether this is a recognized high-performance plan, not proof of audio health
     pub is_high_performance: bool,
 }
 
@@ -75,30 +75,12 @@ impl PowerInfo {
 
     /// Convert to a diagnostic check
     pub fn to_check(&self) -> DiagnosticCheck {
-        let (status, recommendation) = if self.is_high_performance {
-            (CheckStatus::Pass, None)
-        } else if self.scheme_name.to_lowercase().contains("balanced") {
-            (
-                CheckStatus::Warning,
-                Some(
-                    "Consider switching to 'High Performance' power plan for lower latency.\n\
-                 Run: powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
-                        .to_string(),
-                ),
-            )
-        } else {
-            (CheckStatus::Fail, Some(
-                "Power saving mode may cause CPU throttling and audio glitches.\n\
-                 Switch to 'High Performance': powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".to_string()
-            ))
-        };
-
         DiagnosticCheck {
             name: "Power Plan".to_string(),
             category: "System".to_string(),
-            status,
+            status: CheckStatus::Info,
             value: self.scheme_name.clone(),
-            recommendation,
+            recommendation: None,
         }
     }
 }
@@ -145,8 +127,28 @@ pub fn list_power_schemes() -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use super::*;
+
+    #[test]
+    fn power_plans_alone_do_not_indicate_playback_problems() {
+        for (name, is_high_performance) in [
+            ("OMEN Everyday", false),
+            ("Balanced", false),
+            ("Power saver", false),
+            ("High performance", true),
+        ] {
+            let check = PowerInfo {
+                scheme_guid: "test-scheme".to_string(),
+                scheme_name: name.to_string(),
+                is_high_performance,
+            }
+            .to_check();
+
+            assert_eq!(check.status, CheckStatus::Info, "{name}");
+            assert_eq!(check.value, name);
+            assert!(check.recommendation.is_none(), "{name}");
+        }
+    }
 
     #[test]
     #[cfg(windows)]
@@ -169,7 +171,7 @@ mod tests {
         assert!(!schemes.is_empty());
 
         for (guid, name) in &schemes {
-            println!("  {} - {}", name, guid);
+            println!("  {name} - {guid}");
         }
     }
 }

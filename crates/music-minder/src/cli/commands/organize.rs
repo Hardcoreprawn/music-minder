@@ -21,8 +21,8 @@ pub fn cmd_organize(
             .expect("Failed to get tracks");
 
         println!("Organizing {} tracks...", tracks.len());
-        println!("Pattern: {}", pattern);
-        println!("Destination: {:?}", destination);
+        println!("Pattern: {pattern}");
+        println!("Destination: {destination:?}");
 
         if dry_run {
             println!("\n[DRY RUN MODE - No files will be moved]\n");
@@ -71,10 +71,7 @@ pub fn cmd_organize(
             }
         }
 
-        println!(
-            "\nCompleted: {} successful, {} errors",
-            success_count, error_count
-        );
+        println!("\nCompleted: {success_count} successful, {error_count} errors");
     });
     Ok(())
 }

@@ -83,11 +83,12 @@ pub fn handle_enrichment(s: &mut LoadedState, msg: Message) -> Task<Message> {
             let key = s.enrichment.api_key.clone();
             return Task::perform(
                 async move {
-                    // Load current config, update API key, save
-                    let mut cfg = config::load();
-                    cfg.credentials.acoustid_api_key =
-                        if key.is_empty() { None } else { Some(key) };
-                    config::save_async(cfg).await.map_err(|e| e.to_string())
+                    config::update_async(move |cfg| {
+                        cfg.credentials.acoustid_api_key =
+                            if key.is_empty() { None } else { Some(key) };
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
                 },
                 |result| match result {
                     Ok(()) => Message::EnrichmentApiKeySaved,
@@ -202,14 +203,14 @@ pub fn handle_enrichment(s: &mut LoadedState, msg: Message) -> Task<Message> {
         Message::EnrichmentWriteTagsResult(result) => {
             match result {
                 Ok(count) => {
-                    s.status_message = format!("✓ Tags written ({} fields updated)", count);
-                    s.toasts.success(format!("Tags written ({} fields)", count));
+                    s.status_message = format!("✓ Tags written ({count} fields updated)");
+                    s.toasts.success(format!("Tags written ({count} fields)"));
                     // Reload tracks to show updated metadata
                     return load_tracks_task(s.pool.clone());
                 }
                 Err(e) => {
-                    s.enrichment.last_error = Some(format!("Failed to write tags: {}", e));
-                    s.toasts.error(format!("Failed to write tags: {}", e));
+                    s.enrichment.last_error = Some(format!("Failed to write tags: {e}"));
+                    s.toasts.error(format!("Failed to write tags: {e}"));
                 }
             }
         }
@@ -223,13 +224,9 @@ pub fn handle_enrich_pane(s: &mut LoadedState, msg: Message) -> Task<Message> {
     match msg {
         // Track selection
         Message::EnrichAddFromLibrary => {
-            // Get currently selected/filtered tracks from library
-            // For now, add all filtered tracks (or first 50 if too many)
-            let indices_to_add: Vec<usize> = if s.filtered_indices.is_empty() {
-                (0..s.tracks.len().min(50)).collect()
-            } else {
-                s.filtered_indices.iter().take(50).copied().collect()
-            };
+            let indices_to_add = super::super::cloud::local_library_indices(&s.library_entries)
+                .into_iter()
+                .take(50);
 
             for idx in indices_to_add {
                 if !s.enrichment_pane.selected_tracks.contains(&idx) {
@@ -488,18 +485,15 @@ pub fn handle_enrich_pane(s: &mut LoadedState, msg: Message) -> Task<Message> {
                 .filter(|r| r.status == ResultStatus::Warning)
                 .count();
             let total = s.enrichment_pane.results.len();
-            s.status_message = format!(
-                "Identification complete: {} of {} matched",
-                success_count, total
-            );
+            s.status_message =
+                format!("Identification complete: {success_count} of {total} matched");
 
             // Show appropriate toast
             if success_count == total {
-                s.toasts.success(format!("All {} tracks identified", total));
+                s.toasts.success(format!("All {total} tracks identified"));
             } else if success_count + warning_count > 0 {
                 s.toasts.info(format!(
-                    "{} matched, {} low confidence",
-                    success_count, warning_count
+                    "{success_count} matched, {warning_count} low confidence"
                 ));
             } else {
                 s.toasts.warning("No matches found");
@@ -746,13 +740,13 @@ pub fn handle_enrich_pane(s: &mut LoadedState, msg: Message) -> Task<Message> {
                 ));
 
                 if let Some(ref artist) = result.artist {
-                    report.push_str(&format!("   Artist: {}\n", artist));
+                    report.push_str(&format!("   Artist: {artist}\n"));
                 }
                 if let Some(ref album) = result.album {
-                    report.push_str(&format!("   Album: {}\n", album));
+                    report.push_str(&format!("   Album: {album}\n"));
                 }
                 if let Some(ref error) = result.error {
-                    report.push_str(&format!("   Error: {}\n", error));
+                    report.push_str(&format!("   Error: {error}\n"));
                 }
                 report.push('\n');
             }

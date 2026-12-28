@@ -4,6 +4,7 @@
 //! and managing music files. It can be used programmatically or via the CLI.
 
 pub mod cli;
+pub mod cloud;
 pub mod config;
 pub mod cover;
 pub mod diagnostics;
@@ -11,6 +12,7 @@ pub mod enrichment;
 pub mod error;
 pub mod health;
 pub mod library;
+pub mod playback;
 #[cfg(test)]
 pub mod test_utils;
 pub mod ui;

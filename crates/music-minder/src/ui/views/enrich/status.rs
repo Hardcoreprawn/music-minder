@@ -40,11 +40,11 @@ pub fn status_section(enrich: &EnrichmentPaneState) -> Element<'_, Message> {
             text("STATUS")
                 .size(typography::SIZE_TINY)
                 .color(color::TEXT_MUTED),
-            Space::with_width(spacing::LG),
+            Space::new().width(spacing::LG),
             fpcalc_status,
-            Space::with_width(spacing::LG),
+            Space::new().width(spacing::LG),
             api_key_status,
-            Space::with_width(spacing::LG),
+            Space::new().width(spacing::LG),
             rate_status,
         ]
         .align_y(iced::Alignment::Center),
@@ -73,11 +73,11 @@ fn status_indicator<'a>(label: &'a str, ok: bool, detail: &'a str) -> Element<'a
 
     row![
         icon_sized(icon, typography::SIZE_SMALL).color(icon_color),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(label)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_SECONDARY),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(detail)
             .size(typography::SIZE_TINY)
             .color(color::TEXT_MUTED),
@@ -96,7 +96,7 @@ fn rate_limit_indicator(status: &RateLimitStatus) -> Element<'_, Message> {
 
     row![
         icon_sized(icon, typography::SIZE_SMALL).color(icon_color),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(label)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_SECONDARY),

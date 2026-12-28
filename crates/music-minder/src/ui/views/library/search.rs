@@ -14,12 +14,16 @@ pub fn search_and_filters(state: &LoadedState) -> Element<'_, Message> {
     let search_row = container(
         row![
             container(icon_sized(icons::SEARCH, typography::SIZE_BODY).color(color::TEXT_MUTED))
-                .padding([0, spacing::SM]),
-            text_input("Search tracks, artists, albums...", &state.search_query)
-                .on_input(Message::SearchQueryChanged)
-                .padding(spacing::SM)
-                .width(Length::Fill)
-                .style(search_input_style),
+                .padding([0.0, spacing::SM]),
+            text_input(
+                "Search tracks, artists, albums... (Ctrl+F)",
+                &state.search_query
+            )
+            .id(crate::ui::update::keyboard::SEARCH_INPUT_ID)
+            .on_input(Message::SearchQueryChanged)
+            .padding(spacing::SM)
+            .width(Length::Fill)
+            .style(search_input_style),
         ]
         .align_y(iced::Alignment::Center),
     )
@@ -32,7 +36,7 @@ pub fn search_and_filters(state: &LoadedState) -> Element<'_, Message> {
         },
         ..Default::default()
     })
-    .padding([0, spacing::SM])
+    .padding([0.0, spacing::SM])
     .width(Length::FillPortion(3));
 
     // Filter chips
@@ -71,7 +75,7 @@ pub fn search_and_filters(state: &LoadedState) -> Element<'_, Message> {
         button(
             row![
                 icon_sized(icons::XMARK, typography::SIZE_TINY).color(color::TEXT_MUTED),
-                Space::with_width(spacing::XS),
+                Space::new().width(spacing::XS),
                 text("Clear")
                     .size(typography::SIZE_TINY)
                     .color(color::TEXT_MUTED),
@@ -83,16 +87,16 @@ pub fn search_and_filters(state: &LoadedState) -> Element<'_, Message> {
         .on_press(Message::ClearFilters)
         .into()
     } else {
-        Space::with_width(Length::Shrink).into()
+        Space::new().width(Length::Shrink).into()
     };
 
     row![
         search_row,
-        Space::with_width(spacing::MD),
+        Space::new().width(spacing::MD),
         row(format_chips).spacing(spacing::XS),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         lossless_chip,
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         clear_btn,
     ]
     .align_y(iced::Alignment::Center)
@@ -150,16 +154,9 @@ fn filter_chip<'a>(
         .into()
 }
 
-/// Search input style (no border, transparent bg)
-fn search_input_style(_theme: &iced::Theme, _status: text_input::Status) -> text_input::Style {
-    text_input::Style {
-        background: iced::Background::Color(iced::Color::TRANSPARENT),
-        border: iced::Border::default(),
-        icon: color::TEXT_MUTED,
-        placeholder: color::TEXT_MUTED,
-        value: color::TEXT_PRIMARY,
-        selection: color::PRIMARY,
-    }
+/// Search input style with the shared keyboard focus indicator.
+fn search_input_style(theme: &iced::Theme, status: text_input::Status) -> text_input::Style {
+    theme::text_input_style(theme, status)
 }
 
 /// Track count display and sort controls
@@ -205,10 +202,10 @@ pub fn track_count_and_sort(
     // Sort options as buttons (simplified dropdown)
     let sort_btn = button(
         row![
-            text(format!("Sort: {}", sort_label))
+            text(format!("Sort: {sort_label}"))
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_SECONDARY),
-            Space::with_width(spacing::XS),
+            Space::new().width(spacing::XS),
             icon_sized(sort_arrow, typography::SIZE_TINY).color(color::TEXT_MUTED),
         ]
         .align_y(iced::Alignment::Center),
@@ -217,7 +214,7 @@ pub fn track_count_and_sort(
     .style(theme::button_ghost)
     .on_press(Message::SortByColumn(state.sort_column)); // Clicking toggles direction
 
-    row![count_text, Space::with_width(Length::Fill), sort_btn,]
+    row![count_text, Space::new().width(Length::Fill), sort_btn,]
         .align_y(iced::Alignment::Center)
         .into()
 }

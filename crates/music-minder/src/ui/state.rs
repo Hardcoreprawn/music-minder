@@ -29,6 +29,8 @@ pub enum ActivePane {
     #[default]
     Library,
     NowPlaying,
+    /// Live software playback observations, distinct from system diagnostics.
+    PlaybackHealth,
     Enrich,
     Settings,
     Diagnostics,
@@ -113,6 +115,12 @@ pub mod virtualization {
 
 /// State for a fully loaded application
 pub struct LoadedState {
+    /// Read-only cloud account and playback state.
+    pub cloud: super::cloud::CloudState,
+    /// Unified, virtualized row order with disjoint source namespaces.
+    pub library_entries: Vec<super::cloud::LibraryEntry>,
+    /// Stable selection independent of catalog refreshes and visual row ordering.
+    pub library_selected_identity: Option<soundstore::catalog::SourceIdentity>,
     pub pool: SqlitePool,
 
     // Active pane
@@ -134,7 +142,6 @@ pub struct LoadedState {
 
     // Search and filter state
     pub search_query: String,
-    pub filtered_indices: Vec<usize>, // Indices into `tracks` that match search/filters
     pub sort_column: SortColumn,
     pub sort_ascending: bool,
     pub filter_format: Option<String>, // None = all formats, Some("FLAC") = only FLAC
@@ -164,7 +171,15 @@ pub struct LoadedState {
 
     // Player state
     pub player: Option<player::Player>,
+    /// Requested output and generation-guarded source planning.
+    pub output: super::output::OutputState,
     pub player_state: player::PlayerState,
+    /// UI-thread snapshots of callback software symptoms; not driver diagnostics.
+    pub(crate) playback_telemetry: Option<super::playback_health::PlaybackTelemetry>,
+    /// Latest worker-classified software evidence, separate from system diagnostics.
+    pub(crate) playback_report: Option<diagnostics::ResilienceReport>,
+    /// Bound classification to one worker task while the health pane is visible.
+    pub(crate) playback_classification_pending: bool,
     /// Metadata read from file tags (fallback when track not in DB)
     pub file_metadata: Option<player::TrackInfo>,
     pub visualization: player::SpectrumData,
@@ -217,7 +232,7 @@ pub struct LoadedState {
     // Selection tracking for keyboard navigation
     /// Which list has keyboard focus (Library or Queue)
     pub focused_list: FocusedList,
-    /// Selected index in the library list (into filtered_indices or tracks)
+    /// Selected index in the combined library entries.
     pub library_selection: Option<usize>,
     /// Selected index in the queue list
     pub queue_selection: Option<usize>,
@@ -241,7 +256,12 @@ impl LoadedState {
     /// Initialize player if not already done
     pub fn ensure_player(&mut self) {
         if self.player.is_none() {
-            self.player = player::Player::new();
+            self.player = crate::playback::plan(Default::default(), || unreachable!())
+                .and_then(|plan| plan.open_player(Default::default()))
+                .ok();
+            if self.player.is_some() {
+                self.output.active = Some(symphonium::OutputPolicy::DeviceDefault);
+            }
             if self.player.is_none() {
                 self.status_message = "Failed to initialize audio output".to_string();
             }
@@ -275,6 +295,21 @@ impl LoadedState {
     ///
     /// Returns (title, artist, album) with best available info.
     pub fn current_track_display(&self) -> Option<(String, String, String)> {
+        if let Some(track) = &self.cloud.current {
+            let metadata = self.file_metadata.as_ref();
+            return Some((
+                metadata
+                    .and_then(|metadata| metadata.title.clone())
+                    .or_else(|| track.title.clone())
+                    .unwrap_or_else(|| "OneDrive track".into()),
+                metadata
+                    .and_then(|metadata| metadata.artist.clone())
+                    .unwrap_or_else(|| "OneDrive".into()),
+                metadata
+                    .and_then(|metadata| metadata.album.clone())
+                    .unwrap_or_default(),
+            ));
+        }
         let current_path = self.player_state.current_track.as_ref()?;
 
         // 1. Try database first (most complete metadata)
@@ -568,11 +603,55 @@ pub struct CoverArtState {
     pub error: Option<String>,
 }
 
+impl CoverArtState {
+    /// Resolve or refresh artwork, deduplicating only an in-flight same-track request.
+    pub(crate) fn begin(&mut self, path: PathBuf) -> bool {
+        if self.for_track.as_ref() == Some(&path) {
+            if self.loading {
+                return false;
+            }
+            self.loading = true;
+            self.error = None;
+            return true;
+        }
+        *self = Self {
+            for_track: Some(path),
+            loading: true,
+            ..Self::default()
+        };
+        true
+    }
+
+    /// Apply only the current track's result, preserving unchanged image identity.
+    pub(crate) fn resolve(&mut self, path: &PathBuf, result: Result<LoadedCoverArt, String>) {
+        if self.for_track.as_ref() != Some(path) {
+            return;
+        }
+        self.loading = false;
+        match result {
+            Ok(mut cover) => {
+                if let Some(current) = &self.current
+                    && current.data == cover.data
+                {
+                    cover.handle = current.handle.clone();
+                }
+                self.current = Some(cover);
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(error);
+            }
+        }
+    }
+}
+
 /// Cover art loaded and ready for display
 #[derive(Debug, Clone)]
 pub struct LoadedCoverArt {
     /// Raw image bytes
     pub data: Vec<u8>,
+    /// Stable renderer identity shared by both artwork views.
+    pub handle: iced::widget::image::Handle,
     /// MIME type (image/jpeg, image/png)
     pub mime_type: String,
     /// Source of this cover (embedded, sidecar, cached, remote)
@@ -582,6 +661,7 @@ pub struct LoadedCoverArt {
 impl From<cover::CoverArt> for LoadedCoverArt {
     fn from(cover: cover::CoverArt) -> Self {
         Self {
+            handle: iced::widget::image::Handle::from_bytes(cover.data.clone()),
             data: cover.data,
             mime_type: cover.mime_type,
             source: cover.source,
@@ -717,6 +797,86 @@ mod tests {
         assert!(state.for_track.is_none());
         assert!(!state.loading);
         assert!(state.error.is_none());
+    }
+
+    fn loaded_cover(bytes: &[u8]) -> LoadedCoverArt {
+        cover::CoverArt {
+            data: bytes.to_vec(),
+            mime_type: "image/png".into(),
+            source: cover::CoverSource::Embedded,
+            album: None,
+            artist: None,
+        }
+        .into()
+    }
+
+    #[test]
+    fn cover_art_repeated_track_load_retains_request_and_image() {
+        let path = PathBuf::from("album\\track.flac");
+        let mut state = CoverArtState::default();
+        assert!(state.begin(path.clone()));
+        assert!(!state.begin(path.clone()));
+        assert!(state.loading);
+        state.resolve(&path, Ok(loaded_cover(b"cover")));
+        let id = state.current.as_ref().unwrap().handle.id();
+
+        assert!(state.begin(path.clone()));
+        assert!(state.loading);
+        assert!(!state.begin(path.clone()));
+        assert_eq!(state.current.as_ref().unwrap().handle.id(), id);
+        // Both views and repeated view rebuilding clone this stored handle.
+        assert_eq!(state.current.as_ref().unwrap().clone().handle.id(), id);
+        state.resolve(&path, Err("Refresh failed".into()));
+        assert_eq!(state.current.as_ref().unwrap().handle.id(), id);
+        assert!(!state.loading);
+        assert!(state.begin(path));
+        assert!(state.error.is_none());
+    }
+
+    #[test]
+    fn cover_art_replaces_handle_only_when_content_changes() {
+        let path = PathBuf::from("album\\track.flac");
+        let mut state = CoverArtState::default();
+        state.begin(path.clone());
+        state.resolve(&path, Ok(loaded_cover(b"first")));
+        let id = state.current.as_ref().unwrap().handle.id();
+
+        let mut same_image = loaded_cover(b"first");
+        same_image.source = cover::CoverSource::Remote;
+        assert!(state.begin(path.clone()));
+        assert_eq!(state.current.as_ref().unwrap().handle.id(), id);
+        state.resolve(&path, Ok(same_image));
+        assert_eq!(state.current.as_ref().unwrap().handle.id(), id);
+        assert!(matches!(
+            state.current.as_ref().unwrap().source,
+            cover::CoverSource::Remote
+        ));
+
+        assert!(state.begin(path.clone()));
+        assert_eq!(state.current.as_ref().unwrap().handle.id(), id);
+        assert!(!state.begin(path.clone()));
+        state.resolve(&path, Ok(loaded_cover(b"changed")));
+        assert_ne!(state.current.as_ref().unwrap().handle.id(), id);
+        assert_eq!(state.current.as_ref().unwrap().data, b"changed");
+        assert!(!state.loading);
+    }
+
+    #[test]
+    fn cover_art_new_track_rejects_stale_results() {
+        let first = PathBuf::from("first.flac");
+        let second = PathBuf::from("second.flac");
+        let mut state = CoverArtState::default();
+        state.begin(first.clone());
+        state.resolve(&first, Ok(loaded_cover(b"first")));
+        assert!(state.begin(second.clone()));
+        assert!(state.current.is_none());
+
+        state.resolve(&first, Ok(loaded_cover(b"stale")));
+        assert!(state.loading);
+        assert!(state.current.is_none());
+        state.resolve(&second, Ok(loaded_cover(b"second")));
+        assert!(!state.loading);
+        assert_eq!(state.current.unwrap().data, b"second");
     }
 
     /// Test WatcherState defaults.

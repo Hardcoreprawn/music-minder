@@ -14,21 +14,21 @@ use super::{section_header, setting_description, setting_label};
 pub fn library_section(s: &LoadedState) -> Element<'_, Message> {
     column![
         section_header(icons::MUSIC, "Library"),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         // Watch paths display
         setting_row_vertical(
             "Watch Directories",
             "Folders being monitored for music files",
             watch_paths_list(s),
         ),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Watcher status
         setting_row(
             "File Watcher",
             "Automatically detect new and changed files",
             watcher_status(s),
         ),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Manual rescan button
         setting_row(
             "Rescan Library",
@@ -56,7 +56,7 @@ fn setting_row<'a>(
     ]
     .align_y(Alignment::Center)
     .spacing(spacing::MD)
-    .padding([spacing::SM, 0])
+    .padding([spacing::SM, 0.0])
     .into()
 }
 
@@ -69,11 +69,11 @@ fn setting_row_vertical<'a>(
     column![
         setting_label(label),
         setting_description(description),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         control,
     ]
     .spacing(2)
-    .padding([spacing::SM, 0])
+    .padding([spacing::SM, 0.0])
     .into()
 }
 
@@ -106,7 +106,7 @@ fn watch_paths_list(s: &LoadedState) -> Element<'_, Message> {
             container(
                 row![
                     icon_sized(icons::FOLDER, typography::SIZE_SMALL).color(color::TEXT_MUTED),
-                    Space::with_width(spacing::SM),
+                    Space::new().width(spacing::SM),
                     text(path.display().to_string())
                         .size(typography::SIZE_SMALL)
                         .color(color::TEXT_PRIMARY),
@@ -140,7 +140,7 @@ fn watcher_status(s: &LoadedState) -> Element<'_, Message> {
 
     row![
         icon_sized(icon, typography::SIZE_BODY).color(color_val),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(label).size(typography::SIZE_BODY).color(color_val),
     ]
     .align_y(Alignment::Center)
@@ -152,7 +152,7 @@ fn rescan_button() -> Element<'static, Message> {
     button(
         row![
             icon_sized(icons::SYNC, typography::SIZE_SMALL).color(color::TEXT_PRIMARY),
-            Space::with_width(spacing::XS),
+            Space::new().width(spacing::XS),
             text("Rescan").size(typography::SIZE_BODY),
         ]
         .align_y(Alignment::Center),

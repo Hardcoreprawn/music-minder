@@ -198,7 +198,7 @@ fn extract_release_info(releases: &[dto::Release]) -> ReleaseInfo {
 /// Takes the top 5 most-voted tags to avoid noise from low-confidence tags
 fn extract_genres(tags: &[dto::Tag]) -> Vec<String> {
     let mut sorted_tags: Vec<_> = tags.iter().collect();
-    sorted_tags.sort_by(|a, b| b.count.cmp(&a.count));
+    sorted_tags.sort_by_key(|tag| std::cmp::Reverse(tag.count));
 
     sorted_tags
         .into_iter()

@@ -404,9 +404,8 @@ mod tests {
         let final_count = tick_count.load(Ordering::SeqCst);
         assert!(
             final_count >= 3,
-            "Tick task was starved! Only ran {} times (expected >= 3). \
-             This suggests the watcher is blocking the async runtime.",
-            final_count
+            "Tick task was starved! Only ran {final_count} times (expected >= 3). \
+             This suggests the watcher is blocking the async runtime."
         );
     }
 
@@ -438,7 +437,7 @@ mod tests {
                 }
                 other => {
                     // DirCreated or other events are acceptable on some platforms
-                    println!("Received unexpected but valid event: {:?}", other);
+                    println!("Received unexpected but valid event: {other:?}");
                 }
             }
         }

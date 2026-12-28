@@ -10,6 +10,81 @@ Flame graphs visualize where your application spends CPU time, making it easy to
 2. **Scanning bottlenecks** — Find slow metadata parsing or I/O
 3. **Audio pipeline analysis** — Measure decoder/resampler efficiency
 
+## Audio glitch evidence (CLI-first)
+
+```powershell
+music-minder diagnose --resilience --format json
+music-minder diagnose --resilience --deep-windows
+music-minder diagnose --quick
+```
+
+`--resilience` is a lightweight, separate evidence/capability report: no timed
+benchmarks, trace capture, elevation, driver changes or uploads. `--quick`
+retains the existing configuration checks and skips timed measurements.
+`--deep-windows` requires `--resilience` and prints instructions only.
+
+The standalone CLI **cannot read another running GUI's audio state**. Its JSON
+reports `readiness: "unknown"`, `live_audio: "unavailable"` and
+`observations: null`, not zero underruns or a healthy result. Schema version 1
+uses snake-case enums, numeric counters, booleans and null for missing
+measurements. Reports contain no source paths, signed URLs, tokens or raw
+transport errors. Configuration readiness from the older `diagnose` command
+is not measured playback health.
+
+### In-process health UI integration
+
+Use `diagnostics::LiveAudioSnapshot::from_shared_state` with the actual
+`Player::audio_shared()` state. This only reads existing atomics; do not reset
+counters. On a worker, call
+`ResilienceReport::from_snapshot(Ok(Some(snapshot)), false)` and pass the
+result to the health view. Use `Ok(None)` for no connected source or
+`Err(SnapshotError::CollectionFailed)` for collection failure. Never include
+raw error messages in the report. Do not run diagnostics, serialize reports,
+allocate snapshots or capture traces in the audio callback; keep report
+classification/formatting and any future heavy probes off the UI tick.
+No IPC or snapshot-file import is currently provided.
+
+Snapshots are best-effort independent atomic loads, not a transaction.
+Counters/peaks cover time since stats reset, not a defined observation window.
+Compare snapshots from the same stream generation around a reproduced glitch;
+do not subtract across a reset or stream replacement.
+
+- Underrun episodes/missing samples indicate starvation; low-water callbacks
+  indicate reduced producer headroom. These cannot distinguish decoder, disk,
+  network or producer scheduling delays. Compare a local file with network
+  playback and collect producer timing separately.
+- Deadline misses mean callback execution exceeded its output-duration
+  budget, not that a specific driver delayed it. Peak callback execution time
+  is not wake-up scheduling delay. Buffer fill is not end-to-end latency.
+- Device-lost is an observed stream error flag, not confirmed driver blame.
+- Idle/startup/drained or absent measurements remain unknown. Active rendering
+  with callbacks and no counted issue means `no_issue_observed`, never a
+  guarantee. Historical counters do not prove a problem is still occurring.
+
+### Optional local Windows WPR/ETW analysis
+
+Windows Performance Recorder/Analyzer (Windows Performance Toolkit) can
+correlate scheduling with DPC/ISR activity. Availability, profile contents and
+privileges are not verified by this command. Linux reports native Windows
+capture as unavailable, even when guidance is requested.
+
+Check `wpr -profiles`. If no recording is active and `GeneralProfile` is
+available, an operator may run `wpr -start GeneralProfile -filemode`, reproduce
+briefly, then `wpr -stop audio-glitch.etl` in a chosen local directory.
+Do not interrupt another recording. Kernel capture commonly requires an
+elevated terminal and local approval; short recordings consume CPU/disk and
+may perturb playback. Check that the selected profile includes scheduling,
+DPC and ISR events; missing events/tables are unavailable, not zero latency.
+
+In WPA, align glitch timestamps with CPU Usage (Precise), audio-thread
+ready/running waits, and DPC/ISR duration by CPU, module and function.
+Use repeated reproductions and control runs to establish correlation.
+Resolve symbols locally where available. A long DPC/ISR, module name, or
+underrun counter alone does **not** confirm a faulty driver. Current reports
+always leave driver attribution unconfirmed. ETL files may include private
+paths, process names and system activity: keep them local and review/redact
+before sharing. No external symbol upload or trace upload is performed.
+
 ## Quick Start (Windows)
 
 ### Prerequisites

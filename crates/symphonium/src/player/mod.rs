@@ -55,30 +55,40 @@
 
 mod audio;
 mod decoder;
+mod fidelity;
 pub mod media_controls;
 mod queue;
+mod render;
 mod resampler;
 pub mod simd;
 mod state;
 mod visualization;
 
 pub use audio::{AudioConfig, AudioOutput};
-pub use decoder::AudioDecoder;
+pub use decoder::{AudioDecoder, MediaSource};
+pub use fidelity::{
+    FidelityError, NativeSource, OutputPolicy, OutputSampleFormat, PrecisionStatus,
+    SourceSampleFormat,
+};
 pub use media_controls::{
     MediaControlCommand, MediaControlsHandle, MediaControlsMetadata, MediaPlaybackState,
 };
-pub use queue::{PlayQueue, QueueItem, RepeatMode};
+pub use queue::{PlayQueue, QueueItem, RemoteSource, RepeatMode, SourceFactory};
+pub use render::BufferConfig;
 pub use resampler::Resampler;
 pub use state::{
-    AudioQuality, AudioSharedState, PlaybackStatus, PlayerCommand, PlayerEvent, PlayerState,
-    TrackInfo, format_duration, format_duration_secs,
+    AudioQuality, AudioSharedState, BufferingState, PlaybackStatus, PlayerCommand, PlayerEvent,
+    PlayerState, TrackInfo, format_duration, format_duration_secs,
 };
 pub use visualization::{SpectrumData, VisualizationMode, Visualizer};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 use parking_lot::RwLock;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 /// The integrated audio player.
@@ -112,6 +122,37 @@ pub struct Player {
     queue: PlayQueue,
     /// Audio output handle
     _audio: Option<AudioOutput>,
+    software_buffer_capacity_ms: u32,
+    active_source: Option<RemoteSource>,
+    load_request_id: Arc<AtomicU64>,
+}
+
+struct RequestedSourceFactory {
+    factory: Arc<dyn SourceFactory>,
+    generation: Arc<AtomicU64>,
+    request_id: u64,
+}
+
+impl SourceFactory for RequestedSourceFactory {
+    fn open(&self) -> Result<Box<dyn MediaSource>, PlayerError> {
+        if self.is_cancelled() {
+            return Err(PlayerError::SourceRead("Source request superseded".into()));
+        }
+        let reader = self.factory.open()?;
+        if self.is_cancelled() {
+            self.factory.cancel();
+            return Err(PlayerError::SourceRead("Source request superseded".into()));
+        }
+        Ok(reader)
+    }
+
+    fn cancel(&self) {
+        self.factory.cancel();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.generation.load(Ordering::Acquire) != self.request_id
+    }
 }
 
 impl Player {
@@ -119,16 +160,38 @@ impl Player {
     ///
     /// Returns `None` if audio output cannot be initialized.
     pub fn new() -> Option<Self> {
+        Self::with_buffer_config(BufferConfig::default())
+    }
+
+    /// Create a player with validated software startup/recovery buffering.
+    pub fn with_buffer_config(buffer_config: BufferConfig) -> Option<Self> {
+        Self::with_output_policy(buffer_config, OutputPolicy::DeviceDefault).ok()
+    }
+
+    /// Opt in to explicit source-matched output or a fixed native integer session.
+    /// Unsupported precision requirements return an explanatory error, with no
+    /// fallback. This does not bypass the OS mixer or guarantee hardware fidelity.
+    pub fn with_output_policy(
+        buffer_config: BufferConfig,
+        policy: OutputPolicy,
+    ) -> Result<Self, PlayerError> {
         let state = Arc::new(RwLock::new(PlayerState::default()));
         let (command_tx, command_rx) = bounded(32);
         let (event_tx, event_rx) = bounded(64); // Events from audio thread
         let (viz_tx, viz_rx) = bounded(4); // Small buffer, drop old frames
 
         // Try to initialize audio output
-        let audio = AudioOutput::new(Arc::clone(&state), command_rx, event_tx, viz_tx).ok()?;
+        let audio = AudioOutput::with_output_policy(
+            Arc::clone(&state),
+            command_rx,
+            event_tx,
+            viz_tx,
+            buffer_config,
+            policy,
+        )?;
         let audio_shared = Some(Arc::clone(&audio.audio_shared));
 
-        Some(Self {
+        Ok(Self {
             state,
             audio_shared,
             command_tx,
@@ -136,7 +199,15 @@ impl Player {
             viz_rx,
             queue: PlayQueue::new(),
             _audio: Some(audio),
+            software_buffer_capacity_ms: buffer_config.capacity_ms,
+            active_source: None,
+            load_request_id: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    /// Lock-free render diagnostics, including buffering and stream-error state.
+    pub fn audio_shared(&self) -> Option<&Arc<AudioSharedState>> {
+        self.audio_shared.as_ref()
     }
 
     /// Poll for events from the audio thread.
@@ -157,9 +228,27 @@ impl Player {
     /// This is the SINGLE place that sends Load+Play commands to the audio thread.
     /// All playback initiation (play_file, skip_forward, previous) should use this.
     pub fn load_and_play_current(&mut self) -> Result<(), PlayerError> {
+        if let Some(source) = self.active_source.take() {
+            source.factory.cancel();
+        }
         if let Some(item) = self.queue.current() {
+            let request_id = self
+                .load_request_id
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
+            self.active_source = item.source.clone();
+            let command = if let Some(source) = &item.source {
+                PlayerCommand::LoadSource {
+                    source: self.requested_source(source, request_id),
+                    request_id,
+                }
+            } else if let Some(path) = &item.path {
+                PlayerCommand::Load(path.clone())
+            } else {
+                return Err(PlayerError::SourceRead("Queue item has no source".into()));
+            };
             self.command_tx
-                .send(PlayerCommand::Load(item.path.clone()))
+                .send(command)
                 .map_err(|_| PlayerError::ChannelClosed)?;
             self.command_tx
                 .send(PlayerCommand::Play)
@@ -179,6 +268,23 @@ impl Player {
     /// Add a file to the queue.
     pub fn queue_file(&mut self, path: PathBuf) {
         self.queue.add(QueueItem::from_path(path));
+    }
+
+    /// Play a seekable remote source through the existing decoder worker.
+    pub fn play_source(
+        &mut self,
+        source: RemoteSource,
+        info: TrackInfo,
+    ) -> Result<(), PlayerError> {
+        self.queue.clear();
+        self.queue.add(QueueItem::from_source(source, info));
+        self.queue.jump_to(0);
+        self.load_and_play_current()
+    }
+
+    /// Queue a remote source without opening it or doing I/O.
+    pub fn queue_source(&mut self, source: RemoteSource, info: TrackInfo) {
+        self.queue.add(QueueItem::from_source(source, info));
     }
 
     /// Play the current track in the queue (loading it if necessary).
@@ -239,6 +345,10 @@ impl Player {
 
     /// Stop playback.
     pub fn stop(&self) -> Result<(), PlayerError> {
+        self.load_request_id.fetch_add(1, Ordering::AcqRel);
+        if let Some(source) = &self.active_source {
+            source.factory.cancel();
+        }
         self.command_tx
             .send(PlayerCommand::Stop)
             .map_err(|_| PlayerError::ChannelClosed)
@@ -246,20 +356,58 @@ impl Player {
 
     /// Seek to a position (0.0 - 1.0).
     pub fn seek(&self, position: f32) -> Result<(), PlayerError> {
+        let command = if let Some(source) = &self.active_source {
+            if self.state.read().status == PlaybackStatus::Stopped {
+                return Ok(());
+            }
+            source.factory.cancel();
+            let request_id = self
+                .load_request_id
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
+            PlayerCommand::SeekSource {
+                source: self.requested_source(source, request_id),
+                request_id,
+                position: position.clamp(0.0, 1.0),
+                paused: self.state.read().status == PlaybackStatus::Paused,
+            }
+        } else {
+            PlayerCommand::Seek(position.clamp(0.0, 1.0))
+        };
         self.command_tx
-            .send(PlayerCommand::Seek(position.clamp(0.0, 1.0)))
+            .send(command)
             .map_err(|_| PlayerError::ChannelClosed)
     }
 
     /// Set volume (0.0 - 1.0).
     pub fn set_volume(&self, volume: f32) {
-        let clamped = volume.clamp(0.0, 1.0);
+        if let Err(error) = self.try_set_volume(volume) {
+            tracing::warn!(%error, "Volume change refused");
+        }
+    }
+
+    /// Change gain, or refuse processing in a precision-preserving session.
+    pub fn try_set_volume(&self, volume: f32) -> Result<(), PlayerError> {
+        if self
+            .audio_shared
+            .as_ref()
+            .is_some_and(|shared| shared.requires_unity_volume())
+            && volume != 1.0
+        {
+            return Err(FidelityError::ProcessingNotAllowed.into());
+        }
+        let clamped = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         // Update UI state
         self.state.write().volume = clamped;
         // Update atomic state for real-time audio callback (lock-free)
         if let Some(ref audio_shared) = self.audio_shared {
             audio_shared.set_volume(clamped);
         }
+        Ok(())
     }
 
     /// Get current volume.
@@ -298,16 +446,15 @@ impl Player {
         if let Some(ref audio_shared) = self.audio_shared {
             state.position = audio_shared.position();
             state.underruns = audio_shared.underruns();
+            state.quality.volume_processing = audio_shared.volume() != 1.0;
+            state.quality.precision = state.quality.current_precision();
 
             // Update quality metrics from real-time stats
             state.quality.buffer_fill = audio_shared.buffer_fill() as f32 / 100.0;
 
-            // Estimate latency: ring buffer fill + typical WASAPI buffer (~10ms)
-            // Ring buffer: 48000 samples at 48kHz stereo = ~500ms max
-            // Current fill represents how much audio is buffered
-            let buffer_latency_ms = state.quality.buffer_fill * 500.0;
-            let wasapi_latency_ms = 10.0; // Typical WASAPI shared mode latency
-            state.quality.latency_ms = buffer_latency_ms + wasapi_latency_ms;
+            // Software queue estimate only. Device/OS latency is not measured.
+            state.quality.latency_ms =
+                state.quality.buffer_fill * self.software_buffer_capacity_ms as f32;
         }
         state
     }
@@ -348,6 +495,25 @@ impl Player {
         &self.queue
     }
 
+    /// Identifier of the most recently requested queue load.
+    ///
+    /// Asynchronous source events can be checked against this value to ignore
+    /// completions from a superseded load, including a reload of the same item.
+    pub fn current_load_id(&self) -> u64 {
+        self.load_request_id.load(Ordering::Acquire)
+    }
+
+    fn requested_source(&self, source: &RemoteSource, request_id: u64) -> RemoteSource {
+        RemoteSource {
+            factory: Arc::new(RequestedSourceFactory {
+                factory: source.factory.clone(),
+                generation: self.load_request_id.clone(),
+                request_id,
+            }),
+            ..source.clone()
+        }
+    }
+
     /// Get a mutable reference to the play queue.
     pub fn queue_mut(&mut self) -> &mut PlayQueue {
         &mut self.queue
@@ -357,6 +523,14 @@ impl Player {
 impl Default for Player {
     fn default() -> Self {
         Self::new().expect("Failed to initialize audio output")
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if let Some(source) = &self.active_source {
+            source.factory.cancel();
+        }
     }
 }
 
@@ -381,6 +555,16 @@ pub fn current_audio_device() -> String {
 /// Player errors.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum PlayerError {
+    /// Application source factory failed before a decoder could be opened.
+    #[error("Audio source could not be opened: {0}")]
+    SourceRead(String),
+    /// Seekable source failed or was cancelled, rather than reaching EOF.
+    #[error("Audio source read failed: {0}")]
+    Source(#[from] Arc<std::io::Error>),
+
+    #[error(transparent)]
+    Fidelity(#[from] FidelityError),
+
     #[error("Audio output initialization failed: {0}")]
     AudioInit(String),
 
@@ -446,6 +630,84 @@ impl AudioPerformanceStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_seek_stop_and_replacement_cancel_source_and_reject_stale_start() {
+        struct Factory(AtomicU64);
+        impl SourceFactory for Factory {
+            fn open(&self) -> Result<Box<dyn MediaSource>, PlayerError> {
+                Ok(Box::new(std::io::Cursor::new(Vec::<u8>::new())))
+            }
+            fn cancel(&self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        let factory = Arc::new(Factory(AtomicU64::new(0)));
+        let (command_tx, commands) = bounded(32);
+        let (_, event_rx) = bounded(64);
+        let (_, viz_rx) = bounded(4);
+        let mut player = Player {
+            state: Arc::new(RwLock::new(PlayerState::default())),
+            audio_shared: None,
+            command_tx,
+            event_rx,
+            viz_rx,
+            queue: PlayQueue::new(),
+            _audio: None,
+            software_buffer_capacity_ms: 0,
+            active_source: None,
+            load_request_id: Arc::new(AtomicU64::new(0)),
+        };
+        player
+            .play_source(
+                RemoteSource {
+                    identity: "remote".into(),
+                    extension: Some("wav".into()),
+                    factory: factory.clone(),
+                },
+                TrackInfo::default(),
+            )
+            .unwrap();
+        let PlayerCommand::LoadSource { source: old, .. } = commands.recv().unwrap() else {
+            panic!("Expected remote load");
+        };
+        assert!(matches!(commands.recv().unwrap(), PlayerCommand::Play));
+        player.state.write().status = PlaybackStatus::Paused;
+        player.seek(0.5).unwrap();
+        assert_eq!(factory.0.load(Ordering::Acquire), 1);
+        assert!(old.factory.open().is_err());
+        let PlayerCommand::SeekSource {
+            source,
+            position,
+            paused,
+            ..
+        } = commands.recv().unwrap()
+        else {
+            panic!("Expected reopenable remote seek");
+        };
+        assert_eq!(position, 0.5);
+        assert!(paused);
+        assert!(source.factory.open().is_ok());
+        player.stop().unwrap();
+        assert_eq!(factory.0.load(Ordering::Acquire), 2);
+        assert!(source.factory.open().is_err());
+        assert!(matches!(commands.recv().unwrap(), PlayerCommand::Stop));
+        player.state.write().status = PlaybackStatus::Stopped;
+        let stopped_generation = player.current_load_id();
+        player.seek(0.75).unwrap();
+        assert_eq!(player.current_load_id(), stopped_generation);
+        assert_eq!(factory.0.load(Ordering::Acquire), 2);
+        assert!(commands.try_recv().is_err());
+        player.play_file(PathBuf::from("local.wav")).unwrap();
+        assert_eq!(factory.0.load(Ordering::Acquire), 3);
+        assert!(matches!(commands.recv().unwrap(), PlayerCommand::Load(_)));
+        assert!(matches!(commands.recv().unwrap(), PlayerCommand::Play));
+        player.seek(0.25).unwrap();
+        assert!(matches!(
+            commands.recv().unwrap(),
+            PlayerCommand::Seek(0.25)
+        ));
+    }
 
     #[test]
     fn test_player_state_default() {

@@ -195,30 +195,30 @@ impl VerificationIssue {
                 identified,
                 ..
             } => {
-                format!("Title mismatch: '{}' vs '{}'", existing, identified)
+                format!("Title mismatch: '{existing}' vs '{identified}'")
             }
             Self::ArtistMismatch {
                 existing,
                 identified,
                 ..
             } => {
-                format!("Artist mismatch: '{}' vs '{}'", existing, identified)
+                format!("Artist mismatch: '{existing}' vs '{identified}'")
             }
             Self::AlbumMismatch {
                 existing,
                 identified,
             } => {
-                format!("Album mismatch: '{}' vs '{}'", existing, identified)
+                format!("Album mismatch: '{existing}' vs '{identified}'")
             }
             Self::BetterAlbumAvailable {
                 current,
                 suggested,
                 reason,
             } => {
-                format!("Better album: '{}' → '{}' ({})", current, suggested, reason)
+                format!("Better album: '{current}' → '{suggested}' ({reason})")
             }
             Self::AmbiguousMatch { count } => {
-                format!("{} possible matches - review recommended", count)
+                format!("{count} possible matches - review recommended")
             }
             Self::LowConfidence { confidence } => {
                 format!("Low confidence: {:.0}%", confidence * 100.0)
@@ -227,7 +227,7 @@ impl VerificationIssue {
                 existing,
                 identified,
             } => {
-                format!("Recording ID mismatch: {} vs {}", existing, identified)
+                format!("Recording ID mismatch: {existing} vs {identified}")
             }
         }
     }

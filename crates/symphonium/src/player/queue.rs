@@ -3,12 +3,46 @@
 use super::state::TrackInfo;
 use rand::seq::SliceRandom;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Reopenable seekable input, invoked only on the decoder worker.
+pub trait SourceFactory: Send + Sync {
+    /// Open an independent reader of the pinned content generation.
+    fn open(&self) -> Result<Box<dyn super::MediaSource>, super::PlayerError>;
+    /// Interrupt current readers without preventing subsequent reopening.
+    fn cancel(&self) {}
+    /// Whether this particular load request has been superseded.
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
+/// Remote queue input without a filesystem locator.
+#[derive(Clone)]
+pub struct RemoteSource {
+    /// Application-scoped stable identity, never a URL or token.
+    pub identity: String,
+    /// Codec probe hint only.
+    pub extension: Option<String>,
+    /// Reader factory used for reload and queue navigation.
+    pub factory: Arc<dyn SourceFactory>,
+}
+
+impl std::fmt::Debug for RemoteSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteSource")
+            .field("identity", &self.identity)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A single item in the play queue.
 #[derive(Debug, Clone)]
 pub struct QueueItem {
     /// Path to the audio file
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
+    /// Mutually exclusive with the local path.
+    pub source: Option<RemoteSource>,
     /// Cached metadata (populated after loading)
     pub info: Option<TrackInfo>,
 }
@@ -16,13 +50,27 @@ pub struct QueueItem {
 impl QueueItem {
     /// Create a queue item from a file path.
     pub fn from_path(path: PathBuf) -> Self {
-        Self { path, info: None }
+        Self {
+            path: Some(path),
+            source: None,
+            info: None,
+        }
     }
 
     /// Create a queue item with metadata.
     pub fn with_info(path: PathBuf, info: TrackInfo) -> Self {
         Self {
-            path,
+            path: Some(path),
+            source: None,
+            info: Some(info),
+        }
+    }
+
+    /// Create a remote item; it has no local path.
+    pub fn from_source(source: RemoteSource, info: TrackInfo) -> Self {
+        Self {
+            path: None,
+            source: Some(source),
             info: Some(info),
         }
     }
@@ -34,7 +82,8 @@ impl QueueItem {
             .and_then(|i| i.title.clone())
             .unwrap_or_else(|| {
                 self.path
-                    .file_stem()
+                    .as_ref()
+                    .and_then(|path| path.file_stem())
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "Unknown".to_string())
             })
@@ -534,10 +583,16 @@ mod tests {
         assert!(queue.current().is_none()); // Not started yet
 
         // First skip_forward() starts playback
-        assert_eq!(queue.skip_forward().unwrap().path, PathBuf::from("a.mp3"));
+        assert_eq!(
+            queue.skip_forward().unwrap().path,
+            Some(PathBuf::from("a.mp3"))
+        );
         assert_eq!(queue.current_index(), Some(0));
 
-        assert_eq!(queue.skip_forward().unwrap().path, PathBuf::from("b.mp3"));
+        assert_eq!(
+            queue.skip_forward().unwrap().path,
+            Some(PathBuf::from("b.mp3"))
+        );
         assert_eq!(queue.current_index(), Some(1));
     }
 
@@ -550,7 +605,10 @@ mod tests {
 
         queue.skip_forward(); // a
         queue.skip_forward(); // b
-        assert_eq!(queue.skip_forward().unwrap().path, PathBuf::from("a.mp3")); // wraps
+        assert_eq!(
+            queue.skip_forward().unwrap().path,
+            Some(PathBuf::from("a.mp3"))
+        ); // wraps
     }
 
     #[test]
@@ -561,7 +619,10 @@ mod tests {
         queue.add(make_item("b.mp3"));
 
         queue.skip_forward(); // a
-        assert_eq!(queue.skip_forward().unwrap().path, PathBuf::from("a.mp3")); // stays
+        assert_eq!(
+            queue.skip_forward().unwrap().path,
+            Some(PathBuf::from("a.mp3"))
+        ); // stays
     }
 
     #[test]
@@ -573,16 +634,16 @@ mod tests {
 
         queue.add_next(make_item("b.mp3"));
 
-        assert_eq!(queue.items()[0].path, PathBuf::from("a.mp3"));
-        assert_eq!(queue.items()[1].path, PathBuf::from("b.mp3"));
-        assert_eq!(queue.items()[2].path, PathBuf::from("c.mp3"));
+        assert_eq!(queue.items()[0].path, Some(PathBuf::from("a.mp3")));
+        assert_eq!(queue.items()[1].path, Some(PathBuf::from("b.mp3")));
+        assert_eq!(queue.items()[2].path, Some(PathBuf::from("c.mp3")));
     }
 
     #[test]
     fn test_shuffle_visits_all_tracks() {
         let mut queue = PlayQueue::new();
         for i in 0..10 {
-            queue.add(make_item(&format!("{}.mp3", i)));
+            queue.add(make_item(&format!("{i}.mp3")));
         }
         queue.set_shuffle(true);
 
@@ -696,8 +757,8 @@ mod tests {
         // Move item at index 1 up to index 0
         let new_idx = queue.move_up(1);
         assert_eq!(new_idx, Some(0));
-        assert_eq!(queue.items()[0].path, PathBuf::from("b.mp3"));
-        assert_eq!(queue.items()[1].path, PathBuf::from("a.mp3"));
+        assert_eq!(queue.items()[0].path, Some(PathBuf::from("b.mp3")));
+        assert_eq!(queue.items()[1].path, Some(PathBuf::from("a.mp3")));
 
         // Move at index 0 should return None
         assert_eq!(queue.move_up(0), None);
@@ -713,8 +774,8 @@ mod tests {
         // Move item at index 0 down to index 1
         let new_idx = queue.move_down(0);
         assert_eq!(new_idx, Some(1));
-        assert_eq!(queue.items()[0].path, PathBuf::from("b.mp3"));
-        assert_eq!(queue.items()[1].path, PathBuf::from("a.mp3"));
+        assert_eq!(queue.items()[0].path, Some(PathBuf::from("b.mp3")));
+        assert_eq!(queue.items()[1].path, Some(PathBuf::from("a.mp3")));
 
         // Move at last index should return None
         assert_eq!(queue.move_down(2), None);
@@ -734,7 +795,7 @@ mod tests {
         queue.move_up(1);
         // Current index should follow the item
         assert_eq!(queue.current_index(), Some(0));
-        assert_eq!(queue.current().unwrap().path, PathBuf::from("b.mp3"));
+        assert_eq!(queue.current().unwrap().path, Some(PathBuf::from("b.mp3")));
     }
 
     #[test]
@@ -758,9 +819,9 @@ mod tests {
         assert_eq!(queue.shuffle_order[1], orig_first);
 
         // The underlying items should NOT be changed
-        assert_eq!(queue.items()[0].path, PathBuf::from("a.mp3"));
-        assert_eq!(queue.items()[1].path, PathBuf::from("b.mp3"));
-        assert_eq!(queue.items()[2].path, PathBuf::from("c.mp3"));
+        assert_eq!(queue.items()[0].path, Some(PathBuf::from("a.mp3")));
+        assert_eq!(queue.items()[1].path, Some(PathBuf::from("b.mp3")));
+        assert_eq!(queue.items()[2].path, Some(PathBuf::from("c.mp3")));
     }
 
     #[test]

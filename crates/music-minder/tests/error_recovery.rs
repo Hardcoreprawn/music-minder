@@ -97,7 +97,7 @@ mod error_recovery_tests {
         // by trying to access a truly restricted location
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
         let restricted_path =
-            PathBuf::from(format!("{}\\System32\\drivers\\etc\\hosts", system_root));
+            PathBuf::from(format!("{system_root}\\System32\\drivers\\etc\\hosts"));
 
         // Should error when trying to list as directory
         let result = fs::read_dir(&restricted_path);
@@ -174,7 +174,7 @@ mod error_recovery_tests {
 
         // Create deeply nested structure
         for i in 0..15 {
-            current = current.join(format!("level_{}", i));
+            current = current.join(format!("level_{i}"));
             fs::create_dir(&current).expect("Failed to create nested directory");
         }
 
@@ -232,7 +232,7 @@ mod error_recovery_tests {
         for i in 0..5 {
             let pool = pool.clone();
             let handle = tokio::spawn(async move {
-                let album_name = format!("Album {}", i);
+                let album_name = format!("Album {i}");
                 db::get_or_create_album(&pool, &album_name, Some(artist_id))
                     .await
                     .is_ok()
@@ -347,7 +347,7 @@ mod error_recovery_tests {
             }
             Err(e) => {
                 // Network might be unavailable, which is also acceptable in test
-                eprintln!("Network request failed (expected in offline mode): {}", e);
+                eprintln!("Network request failed (expected in offline mode): {e}");
             }
         }
     }
@@ -374,7 +374,7 @@ mod error_recovery_tests {
 
         // Create some valid files
         for i in 0..3 {
-            let file = temp_dir.path().join(format!("track_{}.txt", i));
+            let file = temp_dir.path().join(format!("track_{i}.txt"));
             fs::File::create(&file).expect("Failed to create file");
         }
 
@@ -495,7 +495,7 @@ mod error_recovery_tests {
 
         // Create 100 test files
         for i in 0..100 {
-            let file_path = temp_dir.path().join(format!("file_{:04}.txt", i));
+            let file_path = temp_dir.path().join(format!("file_{i:04}.txt"));
             fs::File::create(&file_path).expect("Failed to create file");
         }
 
@@ -517,7 +517,7 @@ mod error_recovery_tests {
         // Create many artists (each insert uses disk space)
         let mut success_count = 0;
         for i in 0..50 {
-            match db::get_or_create_artist(&pool, &format!("Artist {}", i)).await {
+            match db::get_or_create_artist(&pool, &format!("Artist {i}")).await {
                 Ok(_) => success_count += 1,
                 Err(_) => {
                     // In real scenario with disk full, this would error

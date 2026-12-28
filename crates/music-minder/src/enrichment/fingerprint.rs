@@ -149,7 +149,7 @@ pub fn generate_fingerprint(path: &Path) -> Result<AudioFingerprint, EnrichmentE
 /// Parse the JSON output from fpcalc
 fn parse_fpcalc_json(json: &str) -> Result<AudioFingerprint, EnrichmentError> {
     let parsed: FpcalcOutput = serde_json::from_str(json).map_err(|e| {
-        EnrichmentError::FingerprintError(format!("Failed to parse fpcalc output: {}", e))
+        EnrichmentError::FingerprintError(format!("Failed to parse fpcalc output: {e}"))
     })?;
 
     Ok(AudioFingerprint {

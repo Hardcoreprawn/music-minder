@@ -272,7 +272,7 @@ impl HealthChecker {
         })
         .await
         .unwrap_or_else(|e| DependencyStatus::Error {
-            message: format!("Check failed: {}", e),
+            message: format!("Check failed: {e}"),
         })
     }
 
@@ -286,7 +286,7 @@ impl HealthChecker {
         {
             Ok(Ok(_)) => NetworkStatus::Connected,
             Ok(Err(e)) => NetworkStatus::Error {
-                message: format!("DNS resolution failed: {}", e),
+                message: format!("DNS resolution failed: {e}"),
             },
             Err(_) => NetworkStatus::Disconnected,
         }
@@ -307,7 +307,7 @@ impl HealthChecker {
             Ok(c) => c,
             Err(e) => {
                 return ApiStatus::Error {
-                    message: format!("Failed to create HTTP client: {}", e),
+                    message: format!("Failed to create HTTP client: {e}"),
                 };
             }
         };
@@ -321,7 +321,7 @@ impl HealthChecker {
             Err(e) if e.is_timeout() => ApiStatus::Timeout,
             Err(e) if e.is_connect() => ApiStatus::Unreachable,
             Err(e) => ApiStatus::Error {
-                message: format!("Request failed: {}", e),
+                message: format!("Request failed: {e}"),
             },
         }
     }
@@ -336,7 +336,7 @@ impl HealthChecker {
             Ok(c) => c,
             Err(e) => {
                 return ApiStatus::Error {
-                    message: format!("Failed to create HTTP client: {}", e),
+                    message: format!("Failed to create HTTP client: {e}"),
                 };
             }
         };
@@ -353,7 +353,7 @@ impl HealthChecker {
             Err(e) if e.is_timeout() => ApiStatus::Timeout,
             Err(e) if e.is_connect() => ApiStatus::Unreachable,
             Err(e) => ApiStatus::Error {
-                message: format!("Request failed: {}", e),
+                message: format!("Request failed: {e}"),
             },
         }
     }

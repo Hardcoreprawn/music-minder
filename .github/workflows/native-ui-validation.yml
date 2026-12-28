@@ -1,0 +1,89 @@
+name: Native UI validation (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-ui-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native evidence (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 1
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: dtolnay/rust-toolchain@4be9e76fd7c4901c61fb841f559994984270fce7 # stable
+      - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2
+        with:
+          key: native-ui-${{ matrix.os }}
+          cache-on-failure: true
+      - name: Linux native and evidence dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config libgtk-3-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libgl1-mesa-dri mesa-vulkan-drivers xvfb xauth xdotool imagemagick dbus-x11 \
+            at-spi2-core python3-pyatspi
+      - name: Harness unit tests
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -m unittest discover -s scripts/native-validation -p 'test_*.py' -v
+      - name: Build, focused tests and native evidence
+        timeout-minutes: 65
+        shell: bash
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export TMPDIR="$RUNNER_TEMP"
+            dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' \
+              "$python" scripts/native-validation/run.py
+          else
+            "$python" scripts/native-validation/run.py
+          fi
+      - name: Publish factual summary even on failure
+        if: always()
+        timeout-minutes: 2
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [[ ! -f scripts/native-validation/run.py ]]; then
+            mkdir -p "$RUNNER_TEMP/native-validation-report"
+            printf '%s\n' '{"schema_version":1,"completed":false,"overall":"failed","checks":{"workflow":{"status":"failed","reason":"Checkout/harness unavailable; native checks not executed"}}}' \
+              > "$RUNNER_TEMP/native-validation-report/report.json"
+            printf '%s\n' '## Native validation: FAILED — checkout/harness unavailable; all native checks unexecuted.' \
+              | tee "$RUNNER_TEMP/native-validation-report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" scripts/native-validation/run.py --finalize
+      - name: Upload evidence even on failure
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-validation-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-validation-report
+          if-no-files-found: error
+          retention-days: 14

@@ -88,9 +88,8 @@ impl TimerInfo {
             (
                 CheckStatus::Fail,
                 Some(format!(
-                    "Timer resolution is {:.1}ms (default). For audio work, {:.1}ms is available. \
-                 Audio applications should request higher resolution automatically.",
-                    current_ms, best_ms
+                    "Timer resolution is {current_ms:.1}ms (default). For audio work, {best_ms:.1}ms is available. \
+                 Audio applications should request higher resolution automatically."
                 )),
             )
         };

@@ -32,10 +32,7 @@ impl DiagnosticReport {
         // Print each category
         for category in ["System", "CPU", "Memory", "Audio"] {
             if let Some(checks) = categories.get(category) {
-                println!(
-                    "┌─ {} ─────────────────────────────────────────────────",
-                    category
-                );
+                println!("┌─ {category} ─────────────────────────────────────────────────");
                 for check in checks {
                     println!(
                         "│ {} {} : {}",
@@ -45,7 +42,7 @@ impl DiagnosticReport {
                     );
                     if let Some(ref rec) = check.recommendation {
                         for line in rec.lines() {
-                            println!("│     └─ {}", line);
+                            println!("│     └─ {line}");
                         }
                     }
                 }
@@ -198,6 +195,6 @@ mod tests {
         assert!(json.contains("\"rating\""));
         assert!(json.contains("\"checks\""));
 
-        println!("{}", json);
+        println!("{json}");
     }
 }

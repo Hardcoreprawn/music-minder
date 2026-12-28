@@ -109,7 +109,7 @@ impl MemoryInfo {
             name: "Total RAM".to_string(),
             category: "Memory".to_string(),
             status,
-            value: format!("{:.1} GB", total_gb),
+            value: format!("{total_gb:.1} GB"),
             recommendation,
         });
 

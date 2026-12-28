@@ -1,7 +1,7 @@
 //! System Diagnostics Module
 //!
-//! Provides LatencyMon-style system analysis to identify hardware and driver
-//! issues that could affect audio playback quality.
+//! Provides configuration checks and evidence-based audio resilience reports.
+//! Configuration and playback counters alone cannot identify faulty drivers.
 //!
 //! ## Metrics Collected
 //! - Timer resolution (system interrupt frequency)
@@ -9,12 +9,12 @@
 //! - Memory availability and pressure
 //! - Power plan (affects CPU throttling)
 //! - Audio device enumeration
-//! - Interrupt latency estimation
+//! - In-process playback evidence (when an actual snapshot is supplied)
 //!
 //! ## Architecture Note
-//! True DPC/ISR latency measurement requires kernel-mode access (ETW tracing
-//! or a custom driver). This module provides user-mode approximations and
-//! system configuration checks that correlate with audio performance.
+//! DPC/ISR attribution requires separate correlated evidence such as Windows
+//! ETW scheduling traces. This module does not capture traces or estimate DPC/ISR
+//! latency from user-mode timers or playback counters.
 
 use serde::{Deserialize, Serialize};
 
@@ -23,12 +23,14 @@ mod cpu;
 mod memory;
 mod power;
 mod report;
+mod resilience;
 mod timer;
 
 pub use audio::*;
 pub use cpu::*;
 pub use memory::*;
 pub use power::*;
+pub use resilience::*;
 pub use timer::*;
 
 /// Overall system readiness rating for audio work
@@ -147,6 +149,11 @@ impl Default for DiagnosticReport {
 impl DiagnosticReport {
     /// Run all diagnostics and generate a report
     pub fn generate() -> Self {
+        Self::generate_with_options(false)
+    }
+
+    /// Generate a report, optionally skipping SIMD and timed CPU usage measurements.
+    pub fn generate_with_options(quick: bool) -> Self {
         let mut checks = Vec::new();
 
         // Build mode check - warn if running debug build
@@ -192,7 +199,7 @@ impl DiagnosticReport {
         });
 
         // Run SIMD benchmark
-        let simd_benchmark = Some(crate::player::simd::run_benchmark());
+        let simd_benchmark = (!quick).then(crate::player::simd::run_benchmark);
         if let Some(ref bench) = simd_benchmark {
             checks.push(DiagnosticCheck {
                 name: "SIMD Volume Scaling".to_string(),
@@ -236,7 +243,7 @@ impl DiagnosticReport {
         }
 
         // CPU info
-        let cpu_info = CpuInfo::query();
+        let cpu_info = CpuInfo::query_with_options(quick);
         if let Some(ref info) = cpu_info {
             checks.extend(info.to_checks());
         }
@@ -308,5 +315,31 @@ impl DiagnosticReport {
             .iter()
             .filter(|c| matches!(c.status, CheckStatus::Warning | CheckStatus::Fail))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_diagnostics_skips_measurements_but_keeps_capability_checks() {
+        let report = DiagnosticReport::generate_with_options(true);
+        assert!(report.simd_benchmark.is_none());
+        if let Some(cpu) = &report.cpu_info {
+            assert!(cpu.usage_percent.is_none());
+        }
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "SIMD Acceleration")
+        );
+        assert!(
+            !report
+                .checks
+                .iter()
+                .any(|check| check.name == "SIMD Volume Scaling")
+        );
     }
 }

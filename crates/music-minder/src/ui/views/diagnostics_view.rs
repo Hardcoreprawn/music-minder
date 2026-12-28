@@ -36,23 +36,23 @@ fn empty_view() -> Element<'static, Message> {
         container(icon_sized(icons::SLIDERS, 48).color(color::TEXT_MUTED)).padding(spacing::LG);
 
     column![
-        Space::with_height(Length::FillPortion(1)),
+        Space::new().height(Length::FillPortion(1)),
         container(
             column![
                 icon,
-                Space::with_height(spacing::MD),
+                Space::new().height(spacing::MD),
                 text("System Diagnostics")
                     .size(typography::SIZE_TITLE)
                     .color(color::TEXT_PRIMARY),
-                Space::with_height(spacing::SM),
+                Space::new().height(spacing::SM),
                 text("Check your system's audio readiness")
                     .size(typography::SIZE_BODY)
                     .color(color::TEXT_MUTED),
-                Space::with_height(spacing::LG),
+                Space::new().height(spacing::LG),
                 button(
                     row![
                         icon_sized(icons::PLAY, typography::SIZE_BODY),
-                        Space::with_width(spacing::SM),
+                        Space::new().width(spacing::SM),
                         text("Run Diagnostics").size(typography::SIZE_BODY),
                     ]
                     .align_y(iced::Alignment::Center)
@@ -65,7 +65,7 @@ fn empty_view() -> Element<'static, Message> {
         )
         .width(Length::Fill)
         .center_x(Length::Fill),
-        Space::with_height(Length::FillPortion(2)),
+        Space::new().height(Length::FillPortion(2)),
     ]
     .into()
 }
@@ -123,9 +123,9 @@ fn running_view(s: &LoadedState, elapsed: u32) -> Element<'_, Message> {
 
             row![
                 status_element,
-                Space::with_width(spacing::SM),
+                Space::new().width(spacing::SM),
                 icon_sized(*icon, typography::SIZE_BODY).color(text_color),
-                Space::with_width(spacing::SM),
+                Space::new().width(spacing::SM),
                 text(*name).size(typography::SIZE_BODY).color(text_color),
             ]
             .align_y(iced::Alignment::Center)
@@ -137,11 +137,11 @@ fn running_view(s: &LoadedState, elapsed: u32) -> Element<'_, Message> {
         text("System Diagnostics")
             .size(typography::SIZE_TITLE)
             .color(color::TEXT_PRIMARY),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         text("Analyzing your system...")
             .size(typography::SIZE_BODY)
             .color(color::TEXT_MUTED),
-        Space::with_height(spacing::XL),
+        Space::new().height(spacing::XL),
         container(column(check_rows).spacing(spacing::MD))
             .padding(spacing::LG)
             .style(|_| container::Style {
@@ -153,7 +153,7 @@ fn running_view(s: &LoadedState, elapsed: u32) -> Element<'_, Message> {
                 },
                 ..Default::default()
             }),
-        Space::with_height(Length::Fill),
+        Space::new().height(Length::Fill),
     ]
     .spacing(spacing::XS)
     .into()
@@ -175,7 +175,7 @@ fn results_view<'a>(
     let rating_card = container(
         row![
             icon_sized(rating_icon, 32).color(rating_color),
-            Space::with_width(spacing::MD),
+            Space::new().width(spacing::MD),
             column![
                 text(format!("Audio Readiness: {}", diag.overall_rating.as_str()))
                     .size(typography::SIZE_HEADING)
@@ -225,20 +225,20 @@ fn results_view<'a>(
             text(*category)
                 .size(typography::SIZE_BODY)
                 .color(color::TEXT_MUTED),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             column(check_rows).spacing(spacing::SM),
         ]
         .spacing(spacing::XS);
 
         sections.push(section.into());
-        sections.push(Space::with_height(spacing::LG).into());
+        sections.push(Space::new().height(spacing::LG).into());
     }
 
     // Re-run button - uses primary style to match initial button
     let rerun_button = button(
         row![
             icon_sized(icons::ARROW_ROTATE, typography::SIZE_BODY),
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             text("Run Again").size(typography::SIZE_BODY),
         ]
         .align_y(iced::Alignment::Center),
@@ -255,25 +255,25 @@ fn results_view<'a>(
             text("System Diagnostics")
                 .size(typography::SIZE_TITLE)
                 .color(color::TEXT_PRIMARY),
-            Space::with_width(Length::Fill),
-            text(format!("Last run: {}", timestamp))
+            Space::new().width(Length::Fill),
+            text(format!("Last run: {timestamp}"))
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_MUTED),
-            Space::with_width(spacing::MD),
+            Space::new().width(spacing::MD),
             rerun_button,
         ]
         .align_y(iced::Alignment::Center),
-        Space::with_height(spacing::LG),
+        Space::new().height(spacing::LG),
         // Scrollable content with right padding for scrollbar
         scrollable(
             container(column![
                 rating_card,
-                Space::with_height(spacing::XL),
+                Space::new().height(spacing::XL),
                 column(sections),
             ])
             .padding(iced::Padding {
                 top: 0.0,
-                right: layout::SCROLLBAR_GUTTER as f32,
+                right: layout::SCROLLBAR_GUTTER,
                 bottom: 0.0,
                 left: 0.0
             })
@@ -356,19 +356,8 @@ fn get_check_explanation(name: &str, status: CheckStatus) -> (&'static str, &'st
             },
         ),
         "Power Plan" => (
-            "Windows power plans affect CPU performance. 'Balanced' or 'Power saver' modes may throttle CPU during playback.",
-            match status {
-                CheckStatus::Pass => {
-                    "High Performance mode ensures consistent CPU speed for glitch-free audio."
-                }
-                CheckStatus::Warning => {
-                    "Balanced mode may cause brief CPU throttling. Consider switching to High Performance for critical listening."
-                }
-                CheckStatus::Fail => {
-                    "Power Saver mode will likely cause audio glitches. Switch to High Performance in Windows Settings > Power."
-                }
-                _ => "Power plan information.",
-            },
+            "Windows power plans balance performance and energy use. Balanced, Power saver and manufacturer-specific plans are normal choices; the plan name alone does not indicate an audio problem.",
+            "No change is needed if playback is working well. If you experience dropouts, check Playback Health for observed issues before considering a different power mode. High Performance is not a guarantee of glitch-free audio.",
         ),
         "Total RAM" | "Available RAM" => (
             "Available memory affects how much audio can be buffered and how many tracks can be loaded.",
@@ -457,15 +446,15 @@ fn check_row(
 
     let header = row![
         icon_sized(status_icon, typography::SIZE_BODY).color(status_color),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         text(&check.name)
             .size(typography::SIZE_BODY)
             .color(color::TEXT_PRIMARY),
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         text(&check.value)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_SECONDARY),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         icon_sized(chevron, typography::SIZE_SMALL).color(color::TEXT_MUTED),
     ]
     .align_y(iced::Alignment::Center);
@@ -491,11 +480,11 @@ fn check_row(
                     text(explanation)
                         .size(typography::SIZE_SMALL)
                         .color(color::TEXT_SECONDARY),
-                    Space::with_height(spacing::SM),
+                    Space::new().height(spacing::SM),
                     // Status-specific explanation
                     row![
                         icon_sized(status_icon, typography::SIZE_SMALL).color(status_color),
-                        Space::with_width(spacing::SM),
+                        Space::new().width(spacing::SM),
                         text(status_text)
                             .size(typography::SIZE_SMALL)
                             .color(color::TEXT_PRIMARY),
@@ -524,8 +513,8 @@ fn check_row(
             content = content.push(
                 row![
                     icon_sized(icons::LIGHTBULB, typography::SIZE_SMALL).color(color::WARNING),
-                    Space::with_width(spacing::SM),
-                    text(format!("Tip: {}", rec))
+                    Space::new().width(spacing::SM),
+                    text(format!("Tip: {rec}"))
                         .size(typography::SIZE_SMALL)
                         .color(color::TEXT_SECONDARY),
                 ]
@@ -570,6 +559,16 @@ fn check_row(
 mod tests {
     use super::*;
 
+    #[test]
+    fn power_plan_information_does_not_prescribe_a_change_without_issues() {
+        let (explanation, advice) = get_check_explanation("Power Plan", CheckStatus::Info);
+        assert!(explanation.contains("manufacturer-specific plans are normal"));
+        assert!(explanation.contains("alone does not indicate an audio problem"));
+        assert!(advice.contains("No change is needed if playback is working well"));
+        assert!(advice.contains("Playback Health for observed issues"));
+        assert!(!advice.contains("Switch to High Performance"));
+    }
+
     /// Test that SIMD benchmark descriptions appropriately reflect status levels.
     ///
     /// Issue #18: The UI was showing warning-level text ("minimal speedup") even
@@ -588,22 +587,19 @@ mod tests {
         // Pass should mention good/optimized performance
         assert!(
             vol_pass_fix.contains("good") || vol_pass_fix.contains("optimized"),
-            "Pass description should indicate good performance: {}",
-            vol_pass_fix
+            "Pass description should indicate good performance: {vol_pass_fix}"
         );
 
         // Info should NOT say "minimal" - that's for Warning
         assert!(
             !vol_info_fix.contains("minimal"),
-            "Info description should not say 'minimal': {}",
-            vol_info_fix
+            "Info description should not say 'minimal': {vol_info_fix}"
         );
 
         // Warning should mention minimal/debug
         assert!(
             vol_warn_fix.contains("minimal") || vol_warn_fix.contains("debug"),
-            "Warning description should mention minimal/debug: {}",
-            vol_warn_fix
+            "Warning description should mention minimal/debug: {vol_warn_fix}"
         );
 
         // Conversion benchmark descriptions
@@ -617,22 +613,19 @@ mod tests {
         // Pass should mention accelerated/good
         assert!(
             conv_pass_fix.contains("accelerated") || conv_pass_fix.contains("good"),
-            "Pass description should indicate good performance: {}",
-            conv_pass_fix
+            "Pass description should indicate good performance: {conv_pass_fix}"
         );
 
         // Info should NOT say "minimal" - that's for Warning
         assert!(
             !conv_info_fix.contains("minimal"),
-            "Info description should not say 'minimal': {}",
-            conv_info_fix
+            "Info description should not say 'minimal': {conv_info_fix}"
         );
 
         // Warning should mention minimal/SIMD optimizations require release
         assert!(
             conv_warn_fix.contains("minimal") || conv_warn_fix.contains("require release"),
-            "Warning description should mention minimal or release mode: {}",
-            conv_warn_fix
+            "Warning description should mention minimal or release mode: {conv_warn_fix}"
         );
     }
 }

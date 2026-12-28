@@ -45,6 +45,30 @@ fn enumerate_audio_devices_task() -> Task<Message> {
     )
 }
 
+fn library_startup_paths(
+    library: &config::LibraryConfig,
+    music_folder: std::path::PathBuf,
+) -> (std::path::PathBuf, WatcherState) {
+    let scan_path = library
+        .last_scan_path
+        .clone()
+        .or_else(|| library.paths.first().cloned())
+        .unwrap_or_else(|| music_folder.clone());
+    let watch_paths = if library.paths.is_empty() {
+        vec![scan_path.clone()]
+    } else {
+        library.paths.clone()
+    };
+    (
+        scan_path,
+        WatcherState {
+            active: library.watch_for_changes,
+            watch_paths,
+            ..Default::default()
+        },
+    )
+}
+
 /// Handle database initialization
 pub fn handle_db_init(
     state: &mut AppState,
@@ -59,6 +83,8 @@ pub fn handle_db_init(
             let cfg = config::load();
 
             let music_folder = get_user_music_folder();
+            let (scan_path, watcher_state) =
+                library_startup_paths(&cfg.library, music_folder.clone());
             let fpcalc_available = enrichment::fingerprint::is_fpcalc_available();
 
             // API key priority: config file > environment variable > default
@@ -95,9 +121,12 @@ pub fn handle_db_init(
             }
 
             *state = AppState::Loaded(Box::new(LoadedState {
+                cloud: super::super::cloud::CloudState::new(&cfg.onedrive),
+                library_entries: Vec::new(),
+                library_selected_identity: None,
                 pool: pool.clone(),
                 active_pane: ActivePane::Library,
-                scan_path: music_folder.clone(),
+                scan_path,
                 is_scanning: false,
                 tracks: vec![],
                 tracks_loading: true,
@@ -130,7 +159,11 @@ pub fn handle_db_init(
                     ..Default::default()
                 },
                 player: player_instance,
+                output: super::super::output::OutputState::new(cfg.audio.output),
                 player_state,
+                playback_telemetry: None,
+                playback_report: None,
+                playback_classification_pending: false,
                 file_metadata: None,
                 visualization: player::SpectrumData::default(),
                 visualization_mode,
@@ -149,11 +182,7 @@ pub fn handle_db_init(
                 #[cfg(windows)]
                 high_res_timer: diagnostics::HighResolutionTimer::request(),
                 animation_tick: 0,
-                watcher_state: WatcherState {
-                    active: true, // Start watching by default
-                    watch_paths: vec![music_folder],
-                    ..Default::default()
-                },
+                watcher_state,
                 // Start the quality gardener
                 gardener_state: {
                     let gardener = health::QualityGardener::new(pool.clone());
@@ -169,7 +198,6 @@ pub fn handle_db_init(
                 },
                 // Search and filter state
                 search_query: String::new(),
-                filtered_indices: vec![],
                 sort_column: SortColumn::Title,
                 sort_ascending: true,
                 filter_format: None,
@@ -206,6 +234,7 @@ pub fn handle_db_init(
             // Load first batch quickly with database-level sorting, then rest in background
             // Also run diagnostics and enumerate audio devices in parallel
             Task::batch([
+                super::super::cloud::startup(pool.clone()),
                 load_tracks_initial_sorted_task(pool, SortColumn::Title, true),
                 run_diagnostics_task(),
                 enumerate_audio_devices_task(),
@@ -221,6 +250,32 @@ pub fn handle_db_init(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_startup_restores_scan_path_and_configured_watch_roots() {
+        use std::path::PathBuf;
+        let fallback = PathBuf::from("default-music");
+        let mut library = config::LibraryConfig::default();
+        let (path, watcher) = library_startup_paths(&library, fallback.clone());
+        assert_eq!(path, fallback);
+        assert_eq!(watcher.watch_paths, vec![fallback.clone()]);
+        assert!(watcher.active);
+        library.paths = vec![PathBuf::from("first"), PathBuf::from("second")];
+        let (path, watcher) = library_startup_paths(&library, fallback.clone());
+        assert_eq!(path, PathBuf::from("first"));
+        assert_eq!(watcher.watch_paths, library.paths);
+        library.last_scan_path = Some(PathBuf::from("last"));
+        library.watch_for_changes = false;
+        let (path, watcher) = library_startup_paths(&library, fallback.clone());
+        assert_eq!(path, PathBuf::from("last"));
+        assert_eq!(watcher.watch_paths, library.paths);
+        assert!(!watcher.active);
+        library.paths.clear();
+        let (path, watcher) = library_startup_paths(&library, fallback);
+        assert_eq!(path, PathBuf::from("last"));
+        assert_eq!(watcher.watch_paths, vec![PathBuf::from("last")]);
+        assert!(!watcher.active);
+    }
 
     /// Test that enumerate_audio_devices_task creates a valid Task.
     /// This is a compile-time verification that the async operation is properly structured.

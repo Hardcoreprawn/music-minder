@@ -204,7 +204,7 @@ impl CircuitBreaker {
             CircuitState::Closed => "closed".to_string(),
             CircuitState::Open { opened_at } => {
                 let elapsed = opened_at.elapsed().as_secs();
-                format!("open ({}s ago)", elapsed)
+                format!("open ({elapsed}s ago)")
             }
             CircuitState::HalfOpen => "half-open".to_string(),
         }

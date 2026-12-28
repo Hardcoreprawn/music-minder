@@ -29,6 +29,15 @@ The primary goal is excellent audio playback. When working on audio code:
 
 This enables AI-assisted development, testability, debuggability, and composability.
 
+### Product and Architecture Ownership
+
+- Own prioritization, sequencing, and scope management rather than turning every new idea into immediate implementation.
+- Keep a short, dependency-aware backlog with explicit outcomes, acceptance criteria, risks, and non-goals. New ideas go into that backlog unless the user explicitly reprioritizes the active milestone.
+- Treat audio continuity, fidelity, and preservation of existing local playback as release gates. Separate software evidence from native-device, accessibility, and live-service verification.
+- Explain material architectural trade-offs and scope changes before expanding the implementation. Make ordinary reversible decisions autonomously and state important assumptions.
+- Keep work in progress small. Give agents bounded objectives and non-overlapping ownership; consolidate their results rather than broadcasting updates to completed agents.
+- Report progress through meaningful milestones, exact validation results, and concrete blockers. Implemented, compiled, tested, and hardware-verified are distinct states; never substitute one for another.
+
 ## Code Style & Conventions
 
 ### Rust Style
@@ -191,6 +200,7 @@ When working on audio-related code in the `symphonium` crate:
 4. **Test on multiple sample rates** - ensure resampling works correctly
 5. **Profile performance** - audio code should be highly optimized
 6. **Use SIMD when beneficial** - check `player/simd.rs` for patterns
+7. **Cancel remote reads before queued controls** - seek/stop/replacement must interrupt pending source I/O; remote seek reopens through the factory and generation-guards source starts. Test the actual control/read connection without devices, not only stale UI-event rejection.
 
 ## Dependencies
 
@@ -201,12 +211,29 @@ When adding dependencies:
 - Add to `[workspace.dependencies]` in root `Cargo.toml` to avoid duplication
 - Consider binary size impact for release builds
 
+### Upgrade Workflow
+
+1. Establish a clean baseline and record exact checks and results before upgrading. Distinguish application errors from infrastructure failures.
+2. Isolate each breaking dependency upgrade in its own change set and PR, separate from feature development. Batch compatible patch/minor updates only when their combined validation remains clear.
+3. Verify release notes, API changes, feature flags, and the resolved dependency graph's Rust requirements. Keep toolchains reproducible and test the declared MSRV rather than inferring it from one dependency.
+4. Compile first with `cargo check --locked -p <affected-crate> --all-targets`, then run focused behavior tests, strict Clippy, and formatting. Broaden validation after the small checks pass; use `--keep-going` to collect broader Clippy diagnostics and batch coherent fixes instead of discovering one failed target per retry. Do not execute benchmarks as a substitute for regression tests.
+5. Centralize genuinely shared framework-facing types and helpers in existing theme, layout, and platform boundaries. Prefer correct common sizing types over scattered casts, but do not build a universal abstraction around every dependency.
+6. Reuse caches appropriate to the OS, toolchain, lockfile, target, and build profile. Preserve new compiler/test artifacts in an owned persistent container or volume; a base image alone does not retain output from disposable containers. Default to one heavy validation build at a time on shared machines; increase bounded parallelism only after checking headroom.
+7. Run the native OS matrix for GUI and platform-sensitive upgrades. Hosted tests do not prove hardware fidelity, driver resilience, screen-reader usability, or live-account behavior.
+8. Keep upgrades reversible and preserve the last validated baseline. Do not silently drop features, suppress warnings, or accept success-shaped fallbacks to finish a migration.
+9. Prefer regular, small automated dependency PRs over infrequent catch-up migrations. Propose new schedules and auto-merge policy for approval; do not enable them as an incidental part of an upgrade.
+10. Never restart shared Docker/WSL services, prune shared caches, or disrupt another project's workloads without explicit authorization. Clean up only precisely identified resources owned by the task.
+11. Long validations must expose compiler progress and stage markers, with bounded waits and a finite validation budget. If a shell is stopped, closed, or lost, stop reading it; recover from persisted logs and the current state of precisely identified owned processes before resuming.
+
+**Example:** upgrade Iced, compile and validate the existing UI, then implement OneDrive separately. Do not combine Iced, HTTP, and database major upgrades with new cloud playback before obtaining a validated intermediate baseline.
+
 ## Security
 
 - Never commit secrets or API keys
-- Use `reqwest` with `rustls-tls` (not native TLS) for consistent behavior
+- Use `reqwest` with rustls, disabling default TLS features and checking the feature names supported by the selected version
 - Sanitize user input for file paths (prevent directory traversal)
 - Be cautious with `unsafe` code - document why it's necessary and safe
+- Separate publisher OAuth registration from user consent: personal OneDrive listeners only sign in; Music Minder's publisher supplies its own registered public client ID. Do not require each listener to create an Entra tenant or claim consumer login is ready from mocks alone.
 
 ## Performance Considerations
 
@@ -219,8 +246,9 @@ When adding dependencies:
 
 - Follow the Elm architecture: Model-Update-View
 - Keep `Message` enum variants clear and descriptive
-- Use `Command` for async operations that produce messages
+- Use `Task` for async operations that produce messages
 - Prefer composition of widgets over monolithic view functions
+- Retain byte-backed artwork handles in state instead of recreating them in views; fresh Iced handle IDs restart image loading. Keep the displayed handle during same-source refresh, deduplicate pending requests, and replace it when image content changes.
 
 ## Documentation
 

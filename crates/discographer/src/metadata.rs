@@ -168,7 +168,7 @@ pub fn read_full(path: &Path) -> Result<FullMetadata> {
         // MusicBrainz IDs
         musicbrainz_recording_id: {
             let val = get_text(ItemKey::MusicBrainzRecordingId);
-            eprintln!("[DEBUG READ] musicbrainz_recording_id from file: {:?}", val);
+            eprintln!("[DEBUG READ] musicbrainz_recording_id from file: {val:?}");
             val
         },
         musicbrainz_artist_id: get_text(ItemKey::MusicBrainzArtistId),

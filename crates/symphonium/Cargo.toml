@@ -2,6 +2,7 @@
 name = "symphonium"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -17,7 +18,7 @@ rtrb = { workspace = true }
 rubato = { workspace = true }
 rustfft = { workspace = true }
 serde = { workspace = true }
-symphonia = { workspace = true }
+symphonia = { workspace = true, features = ["isomp4", "alac", "aiff"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 souvlaki = { workspace = true }

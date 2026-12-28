@@ -14,7 +14,7 @@ pub fn results_section(enrich: &EnrichmentPaneState) -> Element<'_, Message> {
         text("RESULTS")
             .size(typography::SIZE_TINY)
             .color(color::TEXT_MUTED),
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
     ]
     .align_y(iced::Alignment::Center);
 
@@ -28,7 +28,7 @@ pub fn results_section(enrich: &EnrichmentPaneState) -> Element<'_, Message> {
     container(
         column![
             header,
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             scrollable(column(results_list).spacing(spacing::XS)).height(Length::FillPortion(1)),
         ]
         .spacing(0),
@@ -72,7 +72,7 @@ fn result_row(index: usize, result: &EnrichmentResult) -> Element<'_, Message> {
             .color(conf_color)
             .into()
     } else {
-        Space::new(0, 0).into()
+        Space::new().width(0).height(0).into()
     };
 
     // Main content
@@ -96,7 +96,7 @@ fn result_row(index: usize, result: &EnrichmentResult) -> Element<'_, Message> {
                     crate::enrichment::ErrorCategory::Fixable => color::WARNING,
                     crate::enrichment::ErrorCategory::Permanent => color::TEXT_MUTED,
                 };
-                error_items.push(Space::with_height(spacing::XS).into());
+                error_items.push(Space::new().height(spacing::XS).into());
                 error_items.push(
                     text(category_text)
                         .size(typography::SIZE_TINY)
@@ -107,7 +107,7 @@ fn result_row(index: usize, result: &EnrichmentResult) -> Element<'_, Message> {
 
             // Show guidance if available
             if let Some(ref guidance) = result.error_guidance {
-                error_items.push(Space::with_height(spacing::XS).into());
+                error_items.push(Space::new().height(spacing::XS).into());
                 error_items.push(
                     text(guidance)
                         .size(typography::SIZE_TINY)
@@ -141,7 +141,7 @@ fn result_row(index: usize, result: &EnrichmentResult) -> Element<'_, Message> {
             .color(color::TEXT_MUTED)
             .into()
     } else {
-        Space::new(0, 0).into()
+        Space::new().width(0).height(0).into()
     };
 
     // Review button - toggles alternatives visibility
@@ -185,13 +185,13 @@ fn result_row(index: usize, result: &EnrichmentResult) -> Element<'_, Message> {
     let mut content_items: Vec<Element<Message>> = vec![
         row![
             icon_sized(status_icon, typography::SIZE_SMALL).color(status_color),
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             text(title_text)
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_PRIMARY),
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             confidence_widget,
-            Space::with_width(spacing::MD),
+            Space::new().width(spacing::MD),
             review_btn,
             write_btn,
         ]
@@ -213,7 +213,7 @@ fn result_row(index: usize, result: &EnrichmentResult) -> Element<'_, Message> {
                     text("Also found on:")
                         .size(typography::SIZE_TINY)
                         .color(color::TEXT_MUTED),
-                    Space::with_height(spacing::XS),
+                    Space::new().height(spacing::XS),
                     column(
                         result
                             .alternatives
@@ -269,7 +269,7 @@ fn alternative_row(
         color::ERROR
     };
 
-    let year_text = alt.year.map(|y| format!(" ({})", y)).unwrap_or_default();
+    let year_text = alt.year.map(|y| format!(" ({y})")).unwrap_or_default();
 
     let select_btn = button(
         text("Select")
@@ -284,15 +284,15 @@ fn alternative_row(
         text("○")
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_MUTED),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         text(format!("{}{}", alt.album, year_text))
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_PRIMARY),
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         text(format!("{:.0}%", alt.confidence * 100.0))
             .size(typography::SIZE_SMALL)
             .color(alt_color),
-        Space::with_width(spacing::MD),
+        Space::new().width(spacing::MD),
         select_btn,
     ]
     .align_y(iced::Alignment::Center)

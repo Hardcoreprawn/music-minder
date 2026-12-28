@@ -10,6 +10,10 @@ use std::path::PathBuf;
 /// All possible messages that can be sent in the application
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// Account-scoped OneDrive controls and typed playback actions.
+    Cloud(super::cloud::CloudMessage),
+    /// Deliberate output preference and worker planning results.
+    Output(super::output::OutputMessage),
     /// No-op message (for callbacks that don't need to update state)
     Noop,
 
@@ -20,6 +24,8 @@ pub enum Message {
 
     // Navigation
     SwitchPane(ActivePane),
+    /// Shared software-evidence classification performed outside the UI thread.
+    PlaybackHealthClassified(diagnostics::ResilienceReport),
 
     // Keyboard shortcuts
     KeyPressed(keyboard::Key, keyboard::Modifiers),

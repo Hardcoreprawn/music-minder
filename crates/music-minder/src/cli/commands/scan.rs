@@ -14,7 +14,7 @@ use musicographer::scanner::{self, is_audio_file};
 /// Scan a directory for music files
 pub fn cmd_scan(rt: &Runtime, path: &PathBuf, pool: sqlx::SqlitePool) -> anyhow::Result<()> {
     rt.block_on(async {
-        println!("Scanning directory: {:?}", path);
+        println!("Scanning directory: {path:?}");
 
         // Reset timing stats before scan
         library::reset_scan_timings();
@@ -30,13 +30,13 @@ pub fn cmd_scan(rt: &Runtime, path: &PathBuf, pool: sqlx::SqlitePool) -> anyhow:
                 library::ScanEvent::Processed(_) => {
                     count += 1;
                     if count % 100 == 0 {
-                        print!("\rScanned {} tracks...", count);
+                        print!("\rScanned {count} tracks...");
                         use std::io::Write;
                         std::io::stdout().flush().unwrap();
                     }
                 }
                 library::ScanEvent::Error(p, e) => {
-                    eprintln!("\nError processing {:?}: {}", p, e);
+                    eprintln!("\nError processing {p:?}: {e}");
                 }
             }
         }
@@ -48,7 +48,7 @@ pub fn cmd_scan(rt: &Runtime, path: &PathBuf, pool: sqlx::SqlitePool) -> anyhow:
             0.0
         };
 
-        println!("\nScan complete. Total scanned: {} tracks.", count);
+        println!("\nScan complete. Total scanned: {count} tracks.");
         println!(
             "Total time: {:.2}s ({:.1} files/sec)",
             elapsed.as_secs_f64(),
@@ -131,13 +131,13 @@ pub fn cmd_watch(
         let (mut watcher, rx) = match scanner::FileWatcher::new(vec![]) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("Failed to create file watcher: {}", e);
+                eprintln!("Failed to create file watcher: {e}");
                 std::process::exit(1);
             }
         };
 
         if let Err(e) = watcher.watch(path) {
-            eprintln!("Failed to watch directory: {}", e);
+            eprintln!("Failed to watch directory: {e}");
             std::process::exit(1);
         }
 
@@ -179,7 +179,7 @@ pub fn cmd_watch(
                             }
                         }
                         scanner::WatchEvent::Error(e) => {
-                            eprintln!("! ERROR: {}", e);
+                            eprintln!("! ERROR: {e}");
                         }
                     }
                 }
@@ -207,8 +207,7 @@ pub fn cmd_watch(
 
                             if created > 0 || modified > 0 || removed > 0 {
                                 println!(
-                                    "Batch: {} created, {} modified, {} removed",
-                                    created, modified, removed
+                                    "Batch: {created} created, {modified} modified, {removed} removed"
                                 );
                             }
                         }
@@ -232,7 +231,7 @@ async fn run_incremental_scan(pool: &sqlx::SqlitePool, root: &PathBuf, verbose: 
     let db_tracks = match db::get_all_track_file_info(pool).await {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("Failed to query database: {}", e);
+            eprintln!("Failed to query database: {e}");
             return;
         }
     };
@@ -298,15 +297,14 @@ async fn run_incremental_scan(pool: &sqlx::SqlitePool, root: &PathBuf, verbose: 
         if !seen_paths.contains(path_str) {
             removed_files += 1;
             if verbose {
-                println!("- REMOVED: {}", path_str);
+                println!("- REMOVED: {path_str}");
             }
             let _ = db::delete_track_by_path(pool, path_str).await;
         }
     }
 
     println!(
-        "Scan complete: {} new, {} modified, {} unchanged, {} removed",
-        new_files, modified_files, unchanged_files, removed_files
+        "Scan complete: {new_files} new, {modified_files} modified, {unchanged_files} unchanged, {removed_files} removed"
     );
 }
 
@@ -364,10 +362,7 @@ async fn process_watch_batch(
             "Processed batch"
         );
         if !verbose {
-            println!(
-                "Processed: {} created, {} modified, {} removed",
-                created, modified, removed
-            );
+            println!("Processed: {created} created, {modified} modified, {removed} removed");
         }
     }
 }

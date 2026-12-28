@@ -193,7 +193,7 @@ pub fn read_full(path: &Path) -> Result<FullMetadata> {
         // MusicBrainz IDs
         musicbrainz_recording_id: {
             let val = get_text(ItemKey::MusicBrainzRecordingId);
-            eprintln!("[DEBUG READ] musicbrainz_recording_id from file: {:?}", val);
+            eprintln!("[DEBUG READ] musicbrainz_recording_id from file: {val:?}");
             val
         },
         musicbrainz_artist_id: get_text(ItemKey::MusicBrainzArtistId),
@@ -397,7 +397,7 @@ pub fn write<T: Into<FullMetadata>>(
                          You can manually restore by renaming this file.",
                         backup_path.display()
                     );
-                    eprintln!("{}", backup_msg);
+                    eprintln!("{backup_msg}");
                     return Err(e).context(backup_msg);
                 } else {
                     // Successfully restored, can remove backup

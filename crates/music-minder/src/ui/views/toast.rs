@@ -1,7 +1,8 @@
 //! Toast notification component for non-blocking user feedback.
 //!
 //! Toasts are ephemeral messages that appear at the bottom of the screen
-//! and auto-dismiss after a configurable duration.
+//! and auto-dismiss after a configurable duration. Errors do not auto-expire;
+//! the bounded queue favors them over routine messages.
 //!
 //! # Example
 //! ```ignore
@@ -16,7 +17,7 @@ use iced::widget::{Space, button, container, row, text};
 use iced::{Element, Length, Padding};
 use std::time::{Duration, Instant};
 
-/// Duration before toasts auto-dismiss
+/// Duration before non-error toasts auto-dismiss.
 pub const TOAST_DURATION: Duration = Duration::from_secs(4);
 
 /// Maximum number of visible toasts at once
@@ -102,7 +103,7 @@ impl Toast {
 
     /// Check if this toast should be dismissed
     fn is_expired(&self) -> bool {
-        self.created_at.elapsed() >= TOAST_DURATION
+        self.level != ToastLevel::Error && self.created_at.elapsed() >= TOAST_DURATION
     }
 }
 
@@ -121,10 +122,16 @@ impl ToastQueue {
 
     /// Add a toast to the queue
     pub fn push(&mut self, toast: Toast) {
+        self.remove_expired();
         self.toasts.push(toast);
-        // Keep only the most recent toasts
-        if self.toasts.len() > MAX_VISIBLE_TOASTS * 2 {
-            self.toasts.drain(0..MAX_VISIBLE_TOASTS);
+        // Prefer retaining actionable errors, while keeping the overlay bounded.
+        while self.toasts.len() > MAX_VISIBLE_TOASTS {
+            let oldest = self
+                .toasts
+                .iter()
+                .position(|toast| toast.level != ToastLevel::Error)
+                .unwrap_or(0);
+            self.toasts.remove(oldest);
         }
     }
 
@@ -179,19 +186,19 @@ fn toast_view(toast: &Toast) -> Element<'_, Message> {
 
     let message_text = text(&toast.message)
         .size(typography::SIZE_BODY)
-        .color(color::TEXT_PRIMARY);
+        .color(color::TEXT_PRIMARY)
+        .width(Length::Fill);
 
-    let dismiss_btn =
-        button(icon_sized(icons::XMARK, typography::SIZE_SMALL).color(color::TEXT_MUTED))
-            .padding([spacing::XS, spacing::SM])
-            .style(crate::ui::theme::button_ghost)
-            .on_press(Message::ToastDismiss(toast.id));
+    let dismiss_btn = button(text("Dismiss").size(typography::SIZE_SMALL))
+        .padding([spacing::XS, spacing::SM])
+        .style(crate::ui::theme::button_ghost)
+        .on_press(Message::ToastDismiss(toast.id));
 
     let content = row![
         icon,
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         message_text,
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         dismiss_btn,
     ]
     .align_y(iced::Alignment::Center)
@@ -218,7 +225,7 @@ fn toast_view(toast: &Toast) -> Element<'_, Message> {
 }
 
 /// Render the toast container overlay
-/// This should be stacked on top of the main content
+/// Stack within the main content area, above the activity strip and player.
 pub fn toast_overlay(queue: &ToastQueue) -> Option<Element<'_, Message>> {
     let toasts: Vec<_> = queue.visible().collect();
 
@@ -234,7 +241,6 @@ pub fn toast_overlay(queue: &ToastQueue) -> Option<Element<'_, Message>> {
         .align_x(iced::Alignment::End);
 
     // Position at bottom-right with padding
-    // Extra bottom padding (100px) to clear the player bar
     let overlay = container(toast_column)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -242,10 +248,48 @@ pub fn toast_overlay(queue: &ToastQueue) -> Option<Element<'_, Message>> {
         .align_y(iced::alignment::Vertical::Bottom)
         .padding(Padding {
             top: 0.0,
-            right: spacing::XL as f32,
-            bottom: 100.0,
+            right: spacing::XL,
+            bottom: spacing::XL,
             left: 0.0,
         });
 
     Some(overlay.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_survive_expiry_until_explicitly_dismissed() {
+        let mut queue = ToastQueue::new();
+        let mut error = Toast::error("Save failed; check write permissions and retry.");
+        error.created_at = Instant::now() - TOAST_DURATION - Duration::from_secs(1);
+        let id = error.id;
+        queue.push(error);
+        let mut success = Toast::success("Saved");
+        success.created_at = Instant::now() - TOAST_DURATION - Duration::from_secs(1);
+        queue.push(success);
+        queue.remove_expired();
+        assert_eq!(queue.visible().count(), 1);
+        assert_eq!(queue.visible().next().unwrap().id, id);
+        queue.remove(id);
+        assert!(!queue.has_visible());
+    }
+
+    #[test]
+    fn routine_notifications_do_not_hide_an_actionable_error() {
+        let mut queue = ToastQueue::new();
+        queue.error("Audio output failed");
+        let id = queue.visible().next().unwrap().id;
+        for _ in 0..MAX_VISIBLE_TOASTS * 3 {
+            queue.info("Scan complete");
+        }
+        assert_eq!(queue.visible().count(), MAX_VISIBLE_TOASTS);
+        assert!(queue.visible().any(|toast| toast.id == id));
+        for _ in 0..MAX_VISIBLE_TOASTS * 3 {
+            queue.error("Another failure");
+        }
+        assert_eq!(queue.visible().count(), MAX_VISIBLE_TOASTS);
+    }
 }

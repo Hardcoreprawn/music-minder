@@ -59,15 +59,16 @@ fn main() -> anyhow::Result<()> {
         startup_end.duration_since(startup_start).as_secs_f64() * 1000.0
     );
 
-    application("Music Minder", MusicMinder::update, MusicMinder::view)
+    application(MusicMinder::new, MusicMinder::update, MusicMinder::view)
+        .title("Music Minder")
         .subscription(MusicMinder::subscription)
         .font(icons::ICON_FONT_BYTES)
         .window(window::Settings {
             icon,
             ..Default::default()
         })
-        .run_with(MusicMinder::new)
-        .map_err(|e| anyhow::anyhow!("GUI Error: {}", e))
+        .run()
+        .map_err(|e| anyhow::anyhow!("GUI Error: {e}"))
 }
 
 /// Load a PNG icon from bytes into an iced window icon

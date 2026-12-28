@@ -39,13 +39,13 @@ mod concurrent_access_tests {
             let success = Arc::clone(&success_count);
 
             let handle = tokio::spawn(async move {
-                let artist_name = format!("Test Artist {}", i);
+                let artist_name = format!("Test Artist {i}");
                 match db::get_or_create_artist(&pool, &artist_name).await {
                     Ok(_) => {
                         success.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(e) => {
-                        eprintln!("Error creating artist: {}", e);
+                        eprintln!("Error creating artist: {e}");
                     }
                 }
             });
@@ -82,13 +82,13 @@ mod concurrent_access_tests {
             let success = Arc::clone(&success_count);
 
             let handle = tokio::spawn(async move {
-                let album_name = format!("Test Album {}", i);
+                let album_name = format!("Test Album {i}");
                 match db::get_or_create_album(&pool, &album_name, Some(artist_id)).await {
                     Ok(_) => {
                         success.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(e) => {
-                        eprintln!("Error creating album: {}", e);
+                        eprintln!("Error creating album: {e}");
                     }
                 }
             });
@@ -125,7 +125,7 @@ mod concurrent_access_tests {
                         success.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(e) => {
-                        eprintln!("Error: {}", e);
+                        eprintln!("Error: {e}");
                     }
                 }
             });
@@ -168,9 +168,9 @@ mod concurrent_access_tests {
             let success = Arc::clone(&success_count);
 
             let handle = tokio::spawn(async move {
-                let track_path = format!("/test/track_{}.mp3", i);
+                let track_path = format!("/test/track_{i}.mp3");
                 let meta = TrackMetadata {
-                    title: format!("Track {}", i),
+                    title: format!("Track {i}"),
                     artist: "Test Artist".to_string(),
                     album: "Test Album".to_string(),
                     duration: 180,
@@ -183,7 +183,7 @@ mod concurrent_access_tests {
                         success.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(e) => {
-                        eprintln!("Error inserting track: {}", e);
+                        eprintln!("Error inserting track: {e}");
                     }
                 }
             });
@@ -231,7 +231,7 @@ mod concurrent_access_tests {
             let pool = Arc::clone(&pool);
 
             let handle = tokio::spawn(async move {
-                let album_name = format!("Isolation Album {}", i);
+                let album_name = format!("Isolation Album {i}");
 
                 // Write
                 let _album_id = db::get_or_create_album(&pool, &album_name, Some(artist_id))
@@ -254,7 +254,7 @@ mod concurrent_access_tests {
         for handle in handles {
             match handle.await {
                 Ok(id) => results.push(id),
-                Err(e) => panic!("Task failed: {}", e),
+                Err(e) => panic!("Task failed: {e}"),
             }
         }
 
