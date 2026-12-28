@@ -265,14 +265,9 @@ fn save_settings(state: &CloudState) -> Task<Message> {
     };
     Task::perform(
         async move {
-            tokio::task::spawn_blocking(move || {
-                let mut config = crate::config::load();
-                config.onedrive = settings;
-                crate::config::save(&config)
-            })
-            .await
-            .map_err(|_| "Settings worker stopped".to_owned())?
-            .map_err(|_| "Could not save OneDrive settings".to_owned())
+            crate::config::update_async(move |config| config.onedrive = settings)
+                .await
+                .map_err(|error| format!("Could not save OneDrive settings: {error}"))
         },
         |result| Message::Cloud(CloudMessage::SettingsSaved(result)),
     )

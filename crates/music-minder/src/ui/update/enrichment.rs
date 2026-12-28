@@ -83,11 +83,12 @@ pub fn handle_enrichment(s: &mut LoadedState, msg: Message) -> Task<Message> {
             let key = s.enrichment.api_key.clone();
             return Task::perform(
                 async move {
-                    // Load current config, update API key, save
-                    let mut cfg = config::load();
-                    cfg.credentials.acoustid_api_key =
-                        if key.is_empty() { None } else { Some(key) };
-                    config::save_async(cfg).await.map_err(|e| e.to_string())
+                    config::update_async(move |cfg| {
+                        cfg.credentials.acoustid_api_key =
+                            if key.is_empty() { None } else { Some(key) };
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
                 },
                 |result| match result {
                     Ok(()) => Message::EnrichmentApiKeySaved,

@@ -6,7 +6,7 @@
 
 #### PR #48 review follow-up
 
-- Addressed twenty review comments: metadata-only cache hole
+- Addressed twenty-one review comments: metadata-only cache hole
   planning, bounded Graph range downloads, real-schema native fixture checks,
   strict queue boundaries and stopped toggles, seek/volume preparation
   invalidation, cancellable initial device authorization and token installation,
@@ -21,7 +21,12 @@
   Ten focused cloud-state, library ordering/filtering and toast tests passed.
   This preserves access to transport controls as the footer wraps; native
   narrow-window visual verification remains outstanding.
-- Native Rust 1.88 selected workspace library tests passed: **434 passed,
+- Configuration changes now use a shared worker API that holds a cross-process
+  lock across strict reload, mutation and atomic save. Output, OneDrive and API
+  key changes preserve one another; malformed files are not overwritten.
+  Twenty focused configuration/cloud/output tests passed, including concurrent
+  saves and malformed-file preservation.
+- Native Rust 1.88 selected workspace library tests passed: **436 passed,
   0 failed, 2 ignored, 3 device probes filtered**. Strict workspace all-target
   Clippy, formatting and the native executable build passed.
 - Strict workspace all-target Clippy also passed with Rust 1.101, matching

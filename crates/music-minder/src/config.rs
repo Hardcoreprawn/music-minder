@@ -9,7 +9,7 @@
 //! loaded at startup and saved when changed through the UI.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Application configuration
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -190,21 +190,65 @@ pub fn load() -> Config {
 /// Save configuration to disk
 ///
 /// Creates the config directory if it doesn't exist.
+/// Incremental setting changes should use [`update`] instead of saving an old snapshot.
 pub fn save(config: &Config) -> Result<(), ConfigError> {
-    let dir = config_dir().ok_or(ConfigError::NoConfigDir)?;
-    let path = dir.join("config.toml");
+    let path = config_path().ok_or(ConfigError::NoConfigDir)?;
+    let _lock = lock_config(&path)?;
+    save_at_path(&path, config)
+}
 
-    // Ensure directory exists
-    std::fs::create_dir_all(&dir).map_err(|e| ConfigError::CreateDir(dir.clone(), e))?;
+/// Serialize a complete read-modify-write across application threads and processes.
+///
+/// Missing files start with defaults; unreadable or malformed files are not overwritten.
+/// The change closure must not call configuration save/update APIs.
+pub fn update(change: impl FnOnce(&mut Config)) -> Result<(), ConfigError> {
+    let path = config_path().ok_or(ConfigError::NoConfigDir)?;
+    update_at_path(&path, change)
+}
 
-    // Serialize to pretty TOML
+/// Update settings on a worker without blocking the GUI.
+pub async fn update_async(
+    change: impl FnOnce(&mut Config) + Send + 'static,
+) -> Result<(), ConfigError> {
+    tokio::task::spawn_blocking(move || update(change))
+        .await
+        .map_err(|error| ConfigError::TaskJoin(error.to_string()))?
+}
+
+fn lock_config(path: &Path) -> Result<std::fs::File, ConfigError> {
+    let dir = path.parent().ok_or(ConfigError::NoConfigDir)?;
+    std::fs::create_dir_all(dir).map_err(|error| ConfigError::CreateDir(dir.to_owned(), error))?;
+    let lock_path = path.with_extension("toml.lock");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| ConfigError::Lock(lock_path.clone(), error))?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|error| ConfigError::Lock(lock_path, error))?;
+    Ok(lock)
+}
+
+fn update_at_path(path: &Path, change: impl FnOnce(&mut Config)) -> Result<(), ConfigError> {
+    let _lock = lock_config(path)?;
+    let mut config = match std::fs::read_to_string(path) {
+        Ok(contents) => toml::from_str(&contents)
+            .map_err(|error| ConfigError::Parse(path.to_owned(), Box::new(error)))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(error) => return Err(ConfigError::Read(path.to_owned(), error)),
+    };
+    change(&mut config);
+    save_at_path(path, &config)
+}
+
+fn save_at_path(path: &Path, config: &Config) -> Result<(), ConfigError> {
     let contents = toml::to_string_pretty(config).map_err(ConfigError::Serialize)?;
 
-    // Write atomically (write to temp, then rename)
     let temp_path = path.with_extension("toml.tmp");
     std::fs::write(&temp_path, &contents).map_err(|e| ConfigError::Write(temp_path.clone(), e))?;
-    std::fs::rename(&temp_path, &path)
-        .map_err(|e| ConfigError::Rename(temp_path, path.clone(), e))?;
+    std::fs::rename(&temp_path, path)
+        .map_err(|e| ConfigError::Rename(temp_path, path.to_owned(), e))?;
 
     tracing::info!("Saved config to {:?}", path);
     Ok(())
@@ -231,6 +275,15 @@ pub enum ConfigError {
     #[error("Failed to create config directory {0}: {1}")]
     CreateDir(PathBuf, std::io::Error),
 
+    #[error("Failed to lock config file {0}: {1}")]
+    Lock(PathBuf, std::io::Error),
+
+    #[error("Failed to read config file {0}: {1}")]
+    Read(PathBuf, std::io::Error),
+
+    #[error("Failed to parse config file {0}; fix the file before saving settings")]
+    Parse(PathBuf, #[source] Box<toml::de::Error>),
+
     #[error("Failed to serialize config: {0}")]
     Serialize(toml::ser::Error),
 
@@ -251,6 +304,74 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_setting_updates_serialize_reload_and_preserve_each_other() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        update_at_path(&path, |config| config.audio.volume = 0.75).unwrap();
+        let first_path = path.clone();
+        let (entered, first_entered) = mpsc::channel();
+        let (release, first_release) = mpsc::channel();
+        let first = std::thread::spawn(move || {
+            update_at_path(&first_path, |config| {
+                config.audio.output = crate::playback::OutputPreference::PreserveInteger;
+                entered.send(()).unwrap();
+                first_release.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+        });
+        first_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second_path = path.clone();
+        let (attempted, second_attempted) = mpsc::channel();
+        let (entered, second_entered) = mpsc::channel();
+        let second = std::thread::spawn(move || {
+            attempted.send(()).unwrap();
+            update_at_path(&second_path, |config| {
+                entered.send(()).unwrap();
+                assert_eq!(
+                    config.audio.output,
+                    crate::playback::OutputPreference::PreserveInteger
+                );
+                config.onedrive.client_id = "publisher-client".into();
+                config.onedrive.session_only = true;
+            })
+        });
+        second_attempted
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert!(matches!(
+            second_entered.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        release.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        let saved: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.audio.volume, 0.75);
+        assert_eq!(
+            saved.audio.output,
+            crate::playback::OutputPreference::PreserveInteger
+        );
+        assert_eq!(saved.onedrive.client_id, "publisher-client");
+        assert!(saved.onedrive.session_only);
+        assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn malformed_config_is_not_replaced_by_an_incremental_update() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let contents = "[audio\n";
+        std::fs::write(&path, contents).unwrap();
+        let mut changed = false;
+        let result = update_at_path(&path, |_| changed = true);
+        assert!(matches!(result, Err(ConfigError::Parse(_, _))));
+        assert!(!changed);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+    }
 
     #[test]
     fn database_location_preserves_legacy_default_and_accepts_shared_override() {

@@ -240,9 +240,7 @@ pub fn handle(s: &mut LoadedState, message: Message) -> Task<Message> {
 fn save_preference(requested: OutputPreference) -> Task<Message> {
     Task::perform(
         async move {
-            let mut config = crate::config::load();
-            config.audio.output = requested;
-            crate::config::save_async(config)
+            crate::config::update_async(move |config| config.audio.output = requested)
                 .await
                 .map_err(|error| error.to_string())
         },
