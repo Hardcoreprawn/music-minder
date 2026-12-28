@@ -292,7 +292,7 @@ mod tests {
     fn playback_local_and_remote_share_actual_integer_precision_contract() {
         for bits in [16, 24, 32] {
             let bytes = wav(1, bits, None);
-            let directory = tempfile::tempdir_in(".").unwrap();
+            let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("integer.wav");
             std::fs::write(&path, &bytes).unwrap();
             let local = plan_local(strict(), &path).unwrap();

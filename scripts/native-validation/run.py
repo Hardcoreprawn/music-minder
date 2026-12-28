@@ -289,8 +289,10 @@ def app_checks(binary, env, report, state, checks):
     code, _ = execute([str(binary), "scan", str(state / "library")],
                       report / "fixture-scan.log", env, state, timeout=120)
     try:
-        with sqlite3.connect(state / "library.db") as db:
-            rows = db.execute("SELECT path, title, artist FROM tracks").fetchall()
+        with contextlib.closing(sqlite3.connect(state / "library.db")) as db:
+            rows = db.execute(
+                "SELECT tracks.path, tracks.title, artists.name FROM tracks "
+                "LEFT JOIN artists ON artists.id = tracks.artist_id").fetchall()
         matched = {str(Path(row[0]).resolve()) for row in rows} == {str(p.resolve()) for p in files}
         metadata = {row[1] for row in rows} == {
             f"Synthetic {rate} Hz" for rate in (44100, 48000, 96000)} and all(

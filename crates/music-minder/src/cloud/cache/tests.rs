@@ -40,6 +40,46 @@ fn put(cache: &DiskCache, key: &CacheKey, bytes: &[u8], now: u64) {
 }
 
 #[test]
+fn hole_planning_uses_metadata_but_consumption_and_recovery_verify_payload() {
+    let fixture = Fixture::new();
+    let config = fixture.config(8, 100);
+    let cache = DiskCache::open(config.clone(), 0).unwrap();
+    let key = key("track", "v1");
+    cache.admit(&key, 16, 0).unwrap();
+    let lease = cache.lease(&key, 0).unwrap();
+    assert_eq!(lease.next_cached_offset(0).unwrap(), None);
+    lease.write(0, b"abcd", 0).unwrap();
+    lease.write(8, b"ijkl", 0).unwrap();
+    let inner = cache.lock().unwrap();
+    let chunk = &inner.manifest.entries[key.id()].chunks[0];
+    fs::write(chunk_path(&inner.config.root, key.id(), chunk), b"wxyz").unwrap();
+    drop(inner);
+
+    assert_eq!(lease.next_cached_offset(4).unwrap(), Some(8));
+    assert_eq!(lease.next_cached_offset(7).unwrap(), Some(8));
+    assert_eq!(lease.next_cached_offset(8).unwrap(), None);
+    assert_eq!(lease.next_cached_offset(16).unwrap(), None);
+    assert!(matches!(
+        lease.next_cached_offset(17),
+        Err(CacheError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        lease.read_at(0, &mut [0; 4], 0),
+        Err(CacheError::Corrupt(_))
+    ));
+    assert!(matches!(
+        cache.availability(&key, 0),
+        Err(CacheError::Corrupt(_))
+    ));
+    drop(lease);
+    drop(cache);
+    assert!(matches!(
+        DiskCache::open(config, 0),
+        Err(CacheError::Corrupt(_))
+    ));
+}
+
+#[test]
 fn coverage_holes_partial_reads_bounds_and_overlap() {
     let fixture = Fixture::new();
     let cache = fixture.open(8, 30);

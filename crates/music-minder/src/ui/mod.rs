@@ -198,11 +198,7 @@ impl MusicMinder {
         );
         let selected_local_operation = matches!(
             message,
-            Message::EnrichmentIdentifyPressed
-                | Message::EnrichmentWriteTagsPressed
-                | Message::TrackDetailOpen(_)
-                | Message::TrackDetailIdentify
-                | Message::TrackDetailWriteTags
+            Message::EnrichmentIdentifyPressed | Message::EnrichmentWriteTagsPressed
         );
         if (whole_library_operation || selected_local_operation)
             && !cloud::local_operation_allowed(s, whole_library_operation)

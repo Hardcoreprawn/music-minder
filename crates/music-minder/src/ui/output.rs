@@ -255,10 +255,10 @@ pub fn navigation(queue: &PlayQueue, message: &Message) -> Option<PlayQueue> {
     let mut candidate = queue.clone();
     match message {
         Message::PlayerNext => {
-            candidate.skip_forward();
+            candidate.skip_forward()?;
         }
         Message::PlayerPrevious => {
-            candidate.previous();
+            candidate.previous()?;
         }
         Message::QueueJumpTo(index) => {
             candidate.jump_to(*index)?;
@@ -355,6 +355,27 @@ mod tests {
         assert_eq!(
             candidate.current().unwrap().path.as_ref().unwrap().to_str(),
             Some("second.wav")
+        );
+    }
+
+    #[test]
+    fn gui_output_queue_boundaries_do_not_reload_the_current_item() {
+        let mut queue = PlayQueue::new();
+        queue.add(symphonium::QueueItem::from_path("first.wav".into()));
+        queue.add(symphonium::QueueItem::from_path("last.wav".into()));
+        queue.jump_to(0);
+        assert!(navigation(&queue, &Message::PlayerPrevious).is_none());
+        queue.jump_to(1);
+        assert!(navigation(&queue, &Message::PlayerNext).is_none());
+        assert_eq!(
+            queue.current().unwrap().path.as_ref().unwrap().to_str(),
+            Some("last.wav")
+        );
+        queue.cycle_repeat();
+        let wrapped = navigation(&queue, &Message::PlayerNext).unwrap();
+        assert_eq!(
+            wrapped.current().unwrap().path.as_ref().unwrap().to_str(),
+            Some("first.wav")
         );
     }
 

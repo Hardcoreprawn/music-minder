@@ -5,6 +5,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{GraphError, auth::OAuthClient, error::cancellable_delay};
 
+const MAX_DOWNLOAD_RANGE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Graph endpoint and bounded retry policy.
 #[derive(Clone)]
 pub struct GraphConfig {
@@ -254,14 +256,20 @@ impl GraphClient {
 
     /// Fetch a byte range from an untrusted signed URL, without Graph headers.
     ///
-    /// Accepts a validated 206 response or a 200 full-content fallback when the
-    /// download host ignores Range. The caller must bound full-content fallback.
+    /// Accepts a validated 206 response or a 200 fallback when the host ignores
+    /// Range. Only the requested interval is retained (at most 8 MiB), even for
+    /// HTTP 200: its prefix is discarded incrementally and its tail is not read.
+    /// A known content length can shorten the interval at end-of-file.
     pub async fn download_range(
         &self,
         download_url: &reqwest::Url,
         range: RangeRequest,
         cancellation: &CancellationToken,
     ) -> Result<DownloadResponse, GraphError> {
+        let range = RangeRequest::new(range.start, range.end)?;
+        if range.length() > MAX_DOWNLOAD_RANGE_BYTES {
+            return Err(GraphError::InvalidResponse("download range exceeds limit"));
+        }
         if !safe_download_url(download_url) {
             return Err(GraphError::InvalidResponse("unsafe download URL"));
         }
@@ -272,14 +280,26 @@ impl GraphClient {
                 reqwest::header::RANGE,
                 format!("bytes={}-{}", range.start, range.end),
             )
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .send();
-        let response = tokio::select! {
+        let mut response = tokio::select! {
             _ = cancellation.cancelled() => return Err(GraphError::Cancelled),
             result = request => result.map_err(|_| GraphError::Offline)?,
         };
         let status = response.status();
         if status != reqwest::StatusCode::PARTIAL_CONTENT && status != reqwest::StatusCode::OK {
             return Err(GraphError::HttpStatus(status.as_u16()));
+        }
+        if response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .is_some_and(|value| value != "identity")
+            || (status == reqwest::StatusCode::OK
+                && response
+                    .headers()
+                    .contains_key(reqwest::header::CONTENT_RANGE))
+        {
+            return Err(GraphError::InvalidResponse("unexpected download headers"));
         }
         let content_range = if status == reqwest::StatusCode::PARTIAL_CONTENT {
             let content_range = response
@@ -294,16 +314,62 @@ impl GraphClient {
         } else {
             None
         };
-        let bytes = tokio::select! {
-            _ = cancellation.cancelled() => return Err(GraphError::Cancelled),
-            result = response.bytes() => result.map_err(|_| GraphError::Offline)?,
+        let expected_length = match content_range {
+            Some(content_range) => {
+                if response
+                    .content_length()
+                    .is_some_and(|length| length != content_range.length())
+                {
+                    return Err(GraphError::InvalidResponse("range length mismatch"));
+                }
+                content_range.length()
+            }
+            None => response.content_length().map_or(range.length(), |length| {
+                length.saturating_sub(range.start).min(range.length())
+            }),
         };
-        if content_range.is_some_and(|range| bytes.len() as u64 != range.length()) {
+        if expected_length == 0 {
+            return Err(GraphError::InvalidResponse("range length mismatch"));
+        }
+        let mut bytes = Vec::with_capacity(expected_length as usize);
+        let mut position = if content_range.is_some() {
+            range.start
+        } else {
+            0
+        };
+        loop {
+            let chunk = tokio::select! {
+                _ = cancellation.cancelled() => return Err(GraphError::Cancelled),
+                result = response.chunk() => result.map_err(|_| GraphError::Offline)?,
+            };
+            let Some(chunk) = chunk else {
+                break;
+            };
+            let end = position
+                .checked_add(chunk.len() as u64)
+                .ok_or(GraphError::InvalidResponse("download offset overflow"))?;
+            let start_copy = position.max(range.start);
+            let count = end
+                .saturating_sub(start_copy)
+                .min(expected_length - bytes.len() as u64);
+            if count > 0 {
+                let start = (start_copy - position) as usize;
+                bytes.extend_from_slice(&chunk[start..start + count as usize]);
+            }
+            if content_range.is_some() && end - range.start > expected_length {
+                return Err(GraphError::InvalidResponse("range length mismatch"));
+            }
+            position = end;
+            if content_range.is_none() && bytes.len() as u64 == expected_length {
+                break;
+            }
+        }
+        if bytes.len() as u64 != expected_length {
             return Err(GraphError::InvalidResponse("range length mismatch"));
         }
         Ok(DownloadResponse {
             partial: status == reqwest::StatusCode::PARTIAL_CONTENT,
-            bytes: bytes.to_vec(),
+            bytes,
             content_range,
         })
     }
@@ -514,12 +580,12 @@ impl RangeRequest {
     }
 }
 
-/// Download result; `partial = false` means the server returned the full object.
+/// Download result containing only the requested interval, regardless of status.
 #[derive(Clone)]
 pub struct DownloadResponse {
     /// True for a validated HTTP 206 response; false for HTTP 200 fallback.
     pub partial: bool,
-    /// Downloaded bytes.
+    /// Requested bytes only, bounded to 8 MiB; HTTP 200 prefixes/tails are omitted.
     pub bytes: Vec<u8>,
     /// Validated response range for HTTP 206; absent for full-content HTTP 200.
     pub content_range: Option<ContentRange>,
@@ -1165,6 +1231,148 @@ mod tests {
             .unwrap();
         assert!(!fallback.partial);
         assert_eq!(fallback.content_range, None);
-        assert_eq!(fallback.bytes, b"abcdef");
+        assert_eq!(fallback.bytes, b"cde");
+        let at_eof = client
+            .download_range(
+                &reqwest::Url::parse(&format!("{}/full", download.uri())).unwrap(),
+                RangeRequest::new(4, 8).unwrap(),
+                &cancellation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(at_eof.bytes, b"ef");
+    }
+
+    async fn stalled_download(
+        response: &'static [u8],
+    ) -> (reqwest::Url, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = reqwest::Url::parse(&format!("http://{}/bytes", listener.local_addr().unwrap()))
+            .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let count = socket.read(&mut [0; 4096]).await.unwrap();
+            assert!(count > 0);
+            socket.write_all(response).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn ignored_range_retains_only_requested_bytes_without_reading_huge_tail() {
+        let (oauth, _) = authenticated_client().await;
+        let graph = MockServer::start().await;
+        let client = graph_client(oauth, &graph);
+        // A whole-body reader would wait for the unneeded 256-MiB tail.
+        let (url, server) =
+            stalled_download(b"HTTP/1.1 200 OK\r\nContent-Length: 268435456\r\n\r\nabcdef").await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.download_range(
+                &url,
+                RangeRequest::new(2, 4).unwrap(),
+                &CancellationToken::new(),
+            ),
+        )
+        .await;
+        server.abort();
+        let _ = server.await;
+        let response = result
+            .expect("download waited for unrequested tail")
+            .unwrap();
+        assert!(!response.partial);
+        assert_eq!(response.content_range, None);
+        assert_eq!(response.bytes, b"cde");
+        assert_eq!(response.bytes.capacity(), 3);
+    }
+
+    #[tokio::test]
+    async fn download_range_streaming_rejects_excess_partial_bytes_and_cancels() {
+        let (oauth, _) = authenticated_client().await;
+        let graph = MockServer::start().await;
+        let client = graph_client(oauth, &graph);
+        let (url, server) = stalled_download(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-3/6\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nbcde\r\n",
+        )
+        .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.download_range(
+                &url,
+                RangeRequest::new(1, 3).unwrap(),
+                &CancellationToken::new(),
+            ),
+        )
+        .await;
+        server.abort();
+        let _ = server.await;
+        assert!(matches!(
+            result.expect("download waited for excess body"),
+            Err(GraphError::InvalidResponse("range length mismatch"))
+        ));
+
+        let (url, server) =
+            stalled_download(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nab").await;
+        let cancellation = CancellationToken::new();
+        let cancel_read = cancellation.clone();
+        let cancel = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_read.cancel();
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.download_range(&url, RangeRequest::new(8, 9).unwrap(), &cancellation),
+        )
+        .await;
+        server.abort();
+        let _ = server.await;
+        cancel.await.unwrap();
+        assert!(matches!(
+            result.expect("cancellation did not interrupt prefix read"),
+            Err(GraphError::Cancelled)
+        ));
+    }
+
+    #[tokio::test]
+    async fn download_range_rejects_oversized_requests_and_mismatched_bodies() {
+        let (oauth, _) = authenticated_client().await;
+        let download = MockServer::start().await;
+        let client = graph_client(oauth, &download);
+        let cancellation = CancellationToken::new();
+        let url = reqwest::Url::parse(&format!("{}/bytes", download.uri())).unwrap();
+        assert!(matches!(
+            client
+                .download_range(
+                    &url,
+                    RangeRequest::new(0, MAX_DOWNLOAD_RANGE_BYTES).unwrap(),
+                    &cancellation,
+                )
+                .await,
+            Err(GraphError::InvalidResponse("download range exceeds limit"))
+        ));
+        assert!(download.received_requests().await.unwrap().is_empty());
+        for body in [b"bc".to_vec(), b"bcde".to_vec()] {
+            download.reset().await;
+            Mock::given(method("GET"))
+                .and(path("/bytes"))
+                .respond_with(
+                    ResponseTemplate::new(206)
+                        .insert_header("content-range", "bytes 1-3/6")
+                        .set_body_bytes(body),
+                )
+                .mount(&download)
+                .await;
+            assert!(matches!(
+                client
+                    .download_range(&url, RangeRequest::new(1, 3).unwrap(), &cancellation)
+                    .await,
+                Err(GraphError::InvalidResponse("range length mismatch"))
+            ));
+        }
     }
 }

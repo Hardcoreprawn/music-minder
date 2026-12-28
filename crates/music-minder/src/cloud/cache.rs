@@ -487,6 +487,24 @@ impl DiskCache {
 }
 
 impl CacheLease {
+    /// Find the next published chunk start strictly after `offset` for planning
+    /// a fetch from a hole. This inspects only in-memory metadata, not payload
+    /// files, and does not assert offline availability or payload integrity.
+    /// Recovery and [`Self::read_at`] still verify all recovered/consumed chunks.
+    pub fn next_cached_offset(&self, offset: u64) -> Result<Option<u64>, CacheError> {
+        let inner = self.cache.lock()?;
+        let entry = inner
+            .manifest
+            .entries
+            .get(self.key.id())
+            .ok_or(CacheError::NotFound)?;
+        if offset > entry.size {
+            return Err(CacheError::InvalidInput("read exceeds content bounds"));
+        }
+        let index = entry.chunks.partition_point(|chunk| chunk.start <= offset);
+        Ok(entry.chunks.get(index).map(|chunk| chunk.start))
+    }
+
     /// Publish a fully downloaded chunk (maximum 8 MiB) at a validated offset.
     /// Buffer cancellation before this call publishes nothing. I/O failure
     /// before manifest commit publishes no coverage. Overlap is rejected so

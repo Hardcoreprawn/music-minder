@@ -20,7 +20,7 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
-use super::cache::{Availability, CacheError, CacheKey, DiskCache};
+use super::cache::{CacheError, CacheKey, DiskCache};
 
 /// Authoritative content tag and size; metadata-only eTags are not sufficient.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -459,8 +459,7 @@ impl ProgressiveSource {
                             Err(error) => return Err(error.into()),
                         }
                         let transport = transport.as_ref().ok_or(PlaybackError::OfflinePartial)?;
-                        let availability = cache.availability(&key, DiskCache::now())?;
-                        let end = hole_end(&availability, request.offset, size)
+                        let end = lease.next_cached_offset(request.offset)?.unwrap_or(size)
                             .min(request.offset + worker_config.chunk_bytes as u64);
                         let range = request.offset..end;
                         worker_shared.state.store(FetchState::Fetching as u8, Ordering::Release);
@@ -518,14 +517,6 @@ impl ProgressiveSource {
             control,
         ))
     }
-}
-
-fn hole_end(availability: &Availability, offset: u64, size: u64) -> u64 {
-    availability
-        .ranges
-        .iter()
-        .find(|range| range.start > offset)
-        .map_or(size, |range| range.start)
 }
 
 fn io_error(error: PlaybackError) -> io::Error {
@@ -685,12 +676,17 @@ mod tests {
                 if self.changed {
                     return Err(PlaybackError::VersionChanged);
                 }
-                if self
-                    .failures
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                    .is_ok()
-                {
-                    return Err(PlaybackError::Network);
+                let mut failures = self.failures.load(Ordering::SeqCst);
+                while failures > 0 {
+                    match self.failures.compare_exchange(
+                        failures,
+                        failures - 1,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    ) {
+                        Ok(_) => return Err(PlaybackError::Network),
+                        Err(current) => failures = current,
+                    }
                 }
                 let bytes = self.bytes[range.start as usize..range.end as usize].to_vec();
                 self.downloaded.fetch_add(bytes.len(), Ordering::SeqCst);
@@ -786,6 +782,52 @@ mod tests {
             .unwrap();
         assert_eq!(decoded[0], i32::from(sample(0)) << 16);
         assert_eq!(transport.downloaded.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn fetching_a_hole_does_not_verify_unconsumed_chunks_or_overlap_next_chunk() {
+        let (dir, cache, key) = cache(32);
+        cache.admit(&key, 16, DiskCache::now()).unwrap();
+        let lease = cache.lease(&key, DiskCache::now()).unwrap();
+        lease.write(0, b"abcd", DiskCache::now()).unwrap();
+        // Corrupt the only payload file before adding the later valid chunk.
+        let chunk = std::fs::read_dir(dir.path().join("cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "chunk")
+            })
+            .unwrap();
+        std::fs::write(chunk, b"wxyz").unwrap();
+        lease.write(8, b"ijkl", DiskCache::now()).unwrap();
+        drop(lease);
+        let transport = SlowTransport::new(b"abcdefghijklmnop".to_vec());
+        let (mut source, _) = ProgressiveSource::open(
+            cache,
+            key,
+            version(16),
+            Some(transport.clone()),
+            PlaybackConfig {
+                chunk_bytes: 16,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        source.seek(SeekFrom::Start(4)).unwrap();
+        let mut bytes = [0; 4];
+        source.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"efgh");
+        assert_eq!(transport.downloaded.load(Ordering::SeqCst), 4);
+        source.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"ijkl");
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+        source.seek(SeekFrom::Start(0)).unwrap();
+        let error = source.read(&mut bytes).unwrap_err();
+        assert!(matches!(
+            error.get_ref().unwrap().downcast_ref::<PlaybackError>(),
+            Some(PlaybackError::Cache(CacheError::Corrupt(_)))
+        ));
     }
 
     #[test]

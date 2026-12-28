@@ -257,7 +257,7 @@ impl OAuthClient {
                 self.exchange_code(&code, &flow.redirect_uri, &flow.verifier),
             ) => result.map_err(|_| AuthError::Expired)??,
         };
-        self.install(tokens).await?;
+        self.install(tokens, cancellation).await?;
         Ok(())
     }
 
@@ -344,7 +344,7 @@ impl OAuthClient {
                     _ = tokio::time::sleep_until(deadline) => return Err(AuthError::Expired),
                     result = parse_token_response(response) => result?,
                 };
-                self.install(tokens).await?;
+                self.install(tokens, cancellation).await?;
                 return Ok(());
             }
             let status = response.status();
@@ -421,9 +421,21 @@ impl OAuthClient {
             .map_err(|_| AuthError::Operation("token persistence failed".into()))
     }
 
-    async fn install(&self, tokens: OAuthTokens) -> Result<(), AuthError> {
+    async fn install(
+        &self,
+        tokens: OAuthTokens,
+        cancellation: &CancellationToken,
+    ) -> Result<(), AuthError> {
+        let mut current = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(AuthError::Cancelled),
+            current = self.tokens.lock() => current,
+        };
+        if cancellation.is_cancelled() {
+            return Err(AuthError::Cancelled);
+        }
         self.persist(&tokens)?;
-        *self.tokens.lock().await = Some(tokens);
+        *current = Some(tokens);
         Ok(())
     }
 }
@@ -868,6 +880,40 @@ mod tests {
                 Err(AuthError::Declined)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_install_does_not_persist_while_waiting_for_token_lock() {
+        let store = Arc::new(SessionTokenStore::default());
+        let client =
+            OAuthClient::new(OAuthClientConfig::consumers("mock-client"), store.clone()).unwrap();
+        let lock = client.tokens.lock().await;
+        let cancellation = CancellationToken::new();
+        let install = client.install(
+            OAuthTokens {
+                access_token: "mock-access".into(),
+                refresh_token: None,
+                expires_at: std::time::SystemTime::now() + Duration::from_secs(3600),
+            },
+            &cancellation,
+        );
+        tokio::pin!(install);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut install)
+                .await
+                .is_err()
+        );
+        assert!(store.load().unwrap().is_none());
+        cancellation.cancel();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(200), &mut install)
+                .await
+                .unwrap(),
+            Err(AuthError::Cancelled)
+        ));
+        drop(lock);
+        assert!(client.tokens.lock().await.is_none());
+        assert!(store.load().unwrap().is_none());
     }
 
     #[tokio::test]

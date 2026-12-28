@@ -133,7 +133,11 @@ impl CloudService {
     where
         F: FnOnce(&str, &str, Duration),
     {
-        let challenge = self.oauth.request_device_code().await?;
+        let challenge = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(AuthError::Cancelled),
+            result = self.oauth.request_device_code() => result?,
+        };
         show_device_challenge(&challenge, on_challenge);
         self.oauth
             .poll_device_code(&challenge, cancellation)
@@ -668,6 +672,51 @@ mod tests {
                 .map(|track| track.identity.item_id.as_str()),
             Some("song")
         );
+    }
+
+    #[tokio::test]
+    async fn device_login_cancels_a_stalled_initial_challenge() {
+        let server = MockServer::start().await;
+        let requested = Arc::new(tokio::sync::Notify::new());
+        let notify_request = requested.clone();
+        Mock::given(method("POST"))
+            .and(path("/consumers/oauth2/v2.0/devicecode"))
+            .respond_with(move |_: &wiremock::Request| {
+                notify_request.notify_one();
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(3))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let pool = soundstore::db::init_db("sqlite::memory:").await.unwrap();
+        let store = Arc::new(SessionTokenStore::default());
+        let service = CloudService::open(
+            pool,
+            OneDriveConfig {
+                client_id: "mock-client".into(),
+                authority: format!("{}/consumers", server.uri()),
+                graph: GraphConfig::default(),
+            },
+            store.clone(),
+        )
+        .await
+        .unwrap();
+        let cancellation = CancellationToken::new();
+        let cancel_request = cancellation.clone();
+        let cancel_task = tokio::spawn(async move {
+            requested.notified().await;
+            cancel_request.cancel();
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            service.login_device(&cancellation, |_, _, _| panic!("no challenge available")),
+        )
+        .await
+        .expect("initial device request must respond to cancellation");
+        assert!(matches!(result, Err(AuthError::Cancelled)));
+        cancel_task.await.unwrap();
+        assert!(!service.has_restored_credentials());
+        assert!(store.load().unwrap().is_none());
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
@@ -62,6 +63,29 @@ class HarnessTests(unittest.TestCase):
         path = self.directory / "window.png"
         path.write_text("pretend screenshot")
         self.assertFalse(harness.valid_png(path))
+
+    def test_fixture_scan_uses_the_real_track_artist_schema(self):
+        state = self.directory / "state"
+        state.mkdir()
+        files = harness.fixtures(state / "library")
+        migration = (harness.ROOT / "crates" / "soundstore" / "migrations" /
+                     "20250101000000_initial_schema.sql")
+        with contextlib.closing(sqlite3.connect(state / "library.db")) as db:
+            db.executescript(migration.read_text())
+            db.execute("INSERT INTO artists (id, name) VALUES (1, 'Native Validation')")
+            for path, rate in zip(files, (44100, 48000, 96000)):
+                db.execute("INSERT INTO tracks (path, title, artist_id) VALUES (?, ?, 1)",
+                           (str(path), f"Synthetic {rate} Hz"))
+            db.commit()
+        report = self.directory / "report"
+        report.mkdir()
+        checks = {}
+        with mock.patch.object(harness, "execute", return_value=(0, "")), \
+                mock.patch.object(harness.subprocess, "Popen",
+                                  side_effect=OSError("GUI intentionally not launched")) as launch:
+            harness.app_checks(Path("music-minder"), {}, report, state, checks)
+        self.assertEqual(checks["fixture-scan"]["status"], "passed")
+        launch.assert_called_once()
 
     def test_command_failure_and_timeout_preserve_sanitized_log(self):
         log = self.directory / "command.log"

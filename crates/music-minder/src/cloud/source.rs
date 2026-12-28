@@ -308,7 +308,7 @@ mod tests {
             }
         }
 
-        let directory = tempfile::tempdir_in(".").unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let cache = DiskCache::open(
             super::super::cache::CacheConfig::new(directory.path().to_owned()),
             DiskCache::now(),

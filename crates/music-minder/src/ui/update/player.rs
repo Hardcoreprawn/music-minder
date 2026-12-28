@@ -58,14 +58,24 @@ use super::resolve_cover_art_task;
 /// MediaControlCommand is converted to the equivalent action and uses
 /// the same code path as direct UI messages.
 pub fn handle_player(s: &mut LoadedState, msg: Message) -> Task<Message> {
-    let msg = match msg {
-        Message::MediaControlCommand(player::MediaControlCommand::Next) => Message::PlayerNext,
-        Message::MediaControlCommand(player::MediaControlCommand::Previous) => {
-            Message::PlayerPrevious
-        }
-        Message::MediaControlCommand(player::MediaControlCommand::Play) => Message::PlayerPlay,
-        other => other,
+    let requires_planning = s.output.requires_planning();
+    let status = if requires_planning
+        && matches!(
+            msg,
+            Message::PlayerToggle
+                | Message::MediaControlCommand(player::MediaControlCommand::Toggle)
+        ) {
+        s.player
+            .as_ref()
+            .map(|player| player.state().status)
+            .unwrap_or(s.player_state.status)
+    } else {
+        s.player_state.status
     };
+    let msg = normalize_player_message(msg, status, requires_planning);
+    if matches!(msg, Message::PlayerVolumeChanged(_)) {
+        s.cloud.supersede_preparation();
+    }
     if !matches!(
         msg,
         Message::PlayerTick
@@ -769,6 +779,7 @@ fn do_previous(player: &mut Player, s: &mut LoadedState) {
 
 /// Seek to position (0.0 - 1.0).
 fn do_seek(player: &mut Player, s: &mut LoadedState, position: f32) {
+    s.cloud.supersede_preparation();
     if let Err(e) = player.seek(position) {
         s.status_message = format!("Seek error: {e}");
     }
@@ -974,9 +985,61 @@ fn auto_queue_if_needed(player: &mut Player, s: &mut LoadedState) {
     s.status_message = format!("Auto-queued {add_count} more tracks");
 }
 
+fn normalize_player_message(
+    message: Message,
+    status: player::PlaybackStatus,
+    requires_planning: bool,
+) -> Message {
+    match message {
+        Message::PlayerToggle
+        | Message::MediaControlCommand(player::MediaControlCommand::Toggle)
+            if requires_planning && status == player::PlaybackStatus::Stopped =>
+        {
+            Message::PlayerPlay
+        }
+        Message::MediaControlCommand(player::MediaControlCommand::Next) => Message::PlayerNext,
+        Message::MediaControlCommand(player::MediaControlCommand::Previous) => {
+            Message::PlayerPrevious
+        }
+        Message::MediaControlCommand(player::MediaControlCommand::Play) => Message::PlayerPlay,
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_current_source_event;
+    use super::{Message, is_current_source_event, normalize_player_message, player};
+
+    #[test]
+    fn stopped_strict_toggles_plan_play_without_changing_pause_resume_or_loading() {
+        for message in [
+            Message::PlayerToggle,
+            Message::MediaControlCommand(player::MediaControlCommand::Toggle),
+        ] {
+            assert!(matches!(
+                normalize_player_message(message, player::PlaybackStatus::Stopped, true),
+                Message::PlayerPlay
+            ));
+        }
+        for status in [
+            player::PlaybackStatus::Playing,
+            player::PlaybackStatus::Paused,
+            player::PlaybackStatus::Loading,
+        ] {
+            assert!(matches!(
+                normalize_player_message(Message::PlayerToggle, status, true),
+                Message::PlayerToggle
+            ));
+        }
+        assert!(matches!(
+            normalize_player_message(
+                Message::PlayerToggle,
+                player::PlaybackStatus::Stopped,
+                false
+            ),
+            Message::PlayerToggle
+        ));
+    }
 
     #[test]
     fn same_identity_from_superseded_load_does_not_replace_selection() {

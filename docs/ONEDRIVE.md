@@ -19,6 +19,8 @@ This is missing application setup, not an enterprise-only authentication flow.
 The integration uses Microsoft's `consumers` authority for personal accounts.
 Browser sign-in cancellation and its deadline cover both the loopback callback
 and the token exchange; a stalled exchange must not install late credentials.
+Device-code cancellation also covers the initial challenge request. Cancelled
+flows do not persist credentials while waiting for the token-state lock.
 
 ## App registration: publisher/developer only
 
