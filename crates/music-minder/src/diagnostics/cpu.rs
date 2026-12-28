@@ -265,7 +265,9 @@ fn get_processor_name() -> Option<String> {
         if result == 0 {
             // Convert from UTF-16
             let wide: Vec<u16> = data[..data_len as usize]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
                 .take_while(|&c| c != 0)
                 .collect();

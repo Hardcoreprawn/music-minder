@@ -195,8 +195,8 @@ impl Visualizer {
 
             // Average magnitude in this band
             let mut sum = 0.0f32;
-            for bin in low_bin..high_bin {
-                let mag = self.output_buffer[bin].norm();
+            for bin in &self.output_buffer[low_bin..high_bin] {
+                let mag = bin.norm();
                 sum += mag;
             }
             let avg = sum / (high_bin - low_bin) as f32;

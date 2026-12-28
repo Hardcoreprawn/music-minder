@@ -25,6 +25,225 @@ pub struct BufferConfig {
     pub recovery_ms: u32,
 }
 
+impl Default for BufferConfig {
+    fn default() -> Self {
+        Self {
+            capacity_ms: 500,
+            startup_ms: 100,
+            recovery_ms: 200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BufferLayout {
+    pub capacity: usize,
+    startup: usize,
+    recovery: usize,
+    sample_rate: u32,
+    channels: usize,
+}
+
+impl BufferConfig {
+    /// Validate and return the frame-aligned ring capacity for an output format.
+    pub fn capacity_samples(self, sample_rate: u32, channels: u16) -> Result<usize, PlayerError> {
+        Ok(self.layout(sample_rate, channels)?.capacity)
+    }
+
+    pub(super) fn layout(
+        self,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<BufferLayout, PlayerError> {
+        if !(20..=2000).contains(&self.capacity_ms)
+            || self.startup_ms == 0
+            || self.startup_ms > self.capacity_ms
+            || self.recovery_ms == 0
+            || self.recovery_ms > self.capacity_ms
+            || sample_rate == 0
+            || channels == 0
+        {
+            return Err(PlayerError::AudioInit(
+                "Invalid software buffer configuration".into(),
+            ));
+        }
+        let samples =
+            |ms: u32| (u64::from(sample_rate) * u64::from(ms)).div_ceil(1000) * u64::from(channels);
+        let capacity = samples(self.capacity_ms);
+        if capacity > 4_194_304 {
+            return Err(PlayerError::AudioInit(
+                "Software buffer exceeds sample limit".into(),
+            ));
+        }
+        Ok(BufferLayout {
+            capacity: capacity as usize,
+            startup: samples(self.startup_ms) as usize,
+            recovery: samples(self.recovery_ms) as usize,
+            sample_rate,
+            channels: channels as usize,
+        })
+    }
+}
+
+pub(super) trait OutputSample<S = f32>: Copy {
+    const SILENCE: Self;
+    fn write(output: &mut [Self], first: &[S], second: &[S], volume: f32);
+}
+
+impl OutputSample for f32 {
+    const SILENCE: Self = 0.0;
+    fn write(output: &mut [Self], first: &[f32], second: &[f32], volume: f32) {
+        write_full_output(output, first, second, volume);
+    }
+}
+
+impl OutputSample for i16 {
+    const SILENCE: Self = 0;
+    fn write(output: &mut [Self], first: &[f32], second: &[f32], volume: f32) {
+        write_full_i16_output(output, first, second, volume);
+    }
+}
+
+impl OutputSample<i32> for i32 {
+    const SILENCE: Self = 0;
+    fn write(output: &mut [Self], first: &[i32], second: &[i32], volume: f32) {
+        if volume != 1.0 {
+            return;
+        }
+        let first_len = first.len().min(output.len());
+        let second_len = output.len() - first_len;
+        output[..first_len].copy_from_slice(&first[..first_len]);
+        output[first_len..].copy_from_slice(&second[..second_len]);
+    }
+}
+
+pub(super) struct Renderer {
+    layout: BufferLayout,
+    generation: u64,
+    waiting: bool,
+    recovering: bool,
+    position_remainder: u64,
+}
+
+impl Renderer {
+    pub fn new(layout: BufferLayout) -> Self {
+        Self {
+            layout,
+            generation: 0,
+            waiting: true,
+            recovering: false,
+            position_remainder: 0,
+        }
+    }
+
+    pub fn render<T: OutputSample<S>, S: Copy>(
+        &mut self,
+        output: &mut [T],
+        consumer: &mut Consumer<S>,
+        shared: &AudioSharedState,
+    ) {
+        let start = Instant::now();
+        output.fill(T::SILENCE);
+        let rendered = self.render_inner(output, consumer, shared);
+        let duration_us = start.elapsed().as_micros().min(u32::MAX as u128) as u32;
+        shared.record_callback(rendered as u32, duration_us);
+        // Consumer::slots() is the number of readable samples, not free space.
+        shared.set_buffer_fill((consumer.slots() * 100 / self.layout.capacity) as u32);
+        let budget_us = output.len() as u64 * 1_000_000
+            / (u64::from(self.layout.sample_rate) * self.layout.channels as u64);
+        if !output.is_empty() && u64::from(duration_us) > budget_us {
+            shared.record_deadline_miss();
+        }
+    }
+
+    fn render_inner<T: OutputSample<S>, S: Copy>(
+        &mut self,
+        output: &mut [T],
+        consumer: &mut Consumer<S>,
+        shared: &AudioSharedState,
+    ) -> usize {
+        if shared.is_flushing() {
+            let generation = shared.flush_generation();
+            if generation != self.generation {
+                let available = consumer.slots();
+                if let Ok(chunk) = consumer.read_chunk(available) {
+                    chunk.commit_all();
+                }
+                self.generation = generation;
+                self.waiting = true;
+                self.recovering = false;
+                self.position_remainder = 0;
+                shared.acknowledge_flush(generation);
+            }
+            shared.set_buffering_state(BufferingState::Buffering);
+            return 0;
+        }
+        if !shared.is_playing() || shared.device_lost() {
+            shared.set_buffering_state(BufferingState::Idle);
+            return 0;
+        }
+        // Acquire EOF before reading slots: seeing EOF guarantees the final push
+        // is visible. A short track must drain even below either watermark.
+        let finished = shared.producer_finished();
+        let available = consumer.slots();
+        let requested = output.len() / self.layout.channels * self.layout.channels;
+        if requested == 0 {
+            return 0;
+        }
+        if available < self.layout.recovery && !finished {
+            shared.record_low_water();
+        }
+        if available == 0 && finished {
+            shared.set_buffering_state(BufferingState::Drained);
+            return 0;
+        }
+        let watermark = if self.recovering {
+            self.layout.recovery
+        } else {
+            self.layout.startup
+        };
+        // A callback larger than the ring must still progress once the ring is
+        // full. Never consume a partial channel frame.
+        let required = watermark.max(requested.min(self.layout.capacity));
+        if self.waiting && available < required && !finished {
+            shared.set_buffering_state(BufferingState::Buffering);
+            if self.recovering {
+                shared.record_missing_samples(requested);
+            }
+            return 0;
+        }
+        self.waiting = false;
+        let count = available.min(requested) / self.layout.channels * self.layout.channels;
+        if let Ok(chunk) = consumer.read_chunk(count) {
+            let (first, second) = chunk.as_slices();
+            T::write(&mut output[..count], first, second, shared.volume());
+            chunk.commit_all();
+        } else {
+            return 0;
+        }
+        // An in-flight callback can overlap a control request. Silence its
+        // output; the next callback acknowledges the flush before new pushes.
+        if shared.is_flushing() || self.generation != shared.flush_generation() {
+            output.fill(T::SILENCE);
+            return 0;
+        }
+        let frames = count / self.layout.channels;
+        let numerator = frames as u64 * 1_000_000_000 + self.position_remainder;
+        shared.advance_position(numerator / u64::from(self.layout.sample_rate));
+        self.position_remainder = numerator % u64::from(self.layout.sample_rate);
+        if count < requested && !finished {
+            self.waiting = true;
+            self.recovering = true;
+            shared.increment_underruns();
+            shared.record_missing_samples(requested - count);
+            shared.set_buffering_state(BufferingState::Buffering);
+        } else {
+            shared.set_buffering_state(BufferingState::Rendering);
+        }
+        count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,224 +603,5 @@ mod tests {
         renderer.render(&mut output, &mut consumer, &shared);
         assert_eq!(output, [0; 4]);
         assert_eq!(consumer.slots(), 1);
-    }
-}
-
-impl Default for BufferConfig {
-    fn default() -> Self {
-        Self {
-            capacity_ms: 500,
-            startup_ms: 100,
-            recovery_ms: 200,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct BufferLayout {
-    pub capacity: usize,
-    startup: usize,
-    recovery: usize,
-    sample_rate: u32,
-    channels: usize,
-}
-
-impl BufferConfig {
-    /// Validate and return the frame-aligned ring capacity for an output format.
-    pub fn capacity_samples(self, sample_rate: u32, channels: u16) -> Result<usize, PlayerError> {
-        Ok(self.layout(sample_rate, channels)?.capacity)
-    }
-
-    pub(super) fn layout(
-        self,
-        sample_rate: u32,
-        channels: u16,
-    ) -> Result<BufferLayout, PlayerError> {
-        if !(20..=2000).contains(&self.capacity_ms)
-            || self.startup_ms == 0
-            || self.startup_ms > self.capacity_ms
-            || self.recovery_ms == 0
-            || self.recovery_ms > self.capacity_ms
-            || sample_rate == 0
-            || channels == 0
-        {
-            return Err(PlayerError::AudioInit(
-                "Invalid software buffer configuration".into(),
-            ));
-        }
-        let samples =
-            |ms: u32| (u64::from(sample_rate) * u64::from(ms)).div_ceil(1000) * u64::from(channels);
-        let capacity = samples(self.capacity_ms);
-        if capacity > 4_194_304 {
-            return Err(PlayerError::AudioInit(
-                "Software buffer exceeds sample limit".into(),
-            ));
-        }
-        Ok(BufferLayout {
-            capacity: capacity as usize,
-            startup: samples(self.startup_ms) as usize,
-            recovery: samples(self.recovery_ms) as usize,
-            sample_rate,
-            channels: channels as usize,
-        })
-    }
-}
-
-pub(super) trait OutputSample<S = f32>: Copy {
-    const SILENCE: Self;
-    fn write(output: &mut [Self], first: &[S], second: &[S], volume: f32);
-}
-
-impl OutputSample for f32 {
-    const SILENCE: Self = 0.0;
-    fn write(output: &mut [Self], first: &[f32], second: &[f32], volume: f32) {
-        write_full_output(output, first, second, volume);
-    }
-}
-
-impl OutputSample for i16 {
-    const SILENCE: Self = 0;
-    fn write(output: &mut [Self], first: &[f32], second: &[f32], volume: f32) {
-        write_full_i16_output(output, first, second, volume);
-    }
-}
-
-impl OutputSample<i32> for i32 {
-    const SILENCE: Self = 0;
-    fn write(output: &mut [Self], first: &[i32], second: &[i32], volume: f32) {
-        if volume != 1.0 {
-            return;
-        }
-        let first_len = first.len().min(output.len());
-        let second_len = output.len() - first_len;
-        output[..first_len].copy_from_slice(&first[..first_len]);
-        output[first_len..].copy_from_slice(&second[..second_len]);
-    }
-}
-
-pub(super) struct Renderer {
-    layout: BufferLayout,
-    generation: u64,
-    waiting: bool,
-    recovering: bool,
-    position_remainder: u64,
-}
-
-impl Renderer {
-    pub fn new(layout: BufferLayout) -> Self {
-        Self {
-            layout,
-            generation: 0,
-            waiting: true,
-            recovering: false,
-            position_remainder: 0,
-        }
-    }
-
-    pub fn render<T: OutputSample<S>, S: Copy>(
-        &mut self,
-        output: &mut [T],
-        consumer: &mut Consumer<S>,
-        shared: &AudioSharedState,
-    ) {
-        let start = Instant::now();
-        output.fill(T::SILENCE);
-        let rendered = self.render_inner(output, consumer, shared);
-        let duration_us = start.elapsed().as_micros().min(u32::MAX as u128) as u32;
-        shared.record_callback(rendered as u32, duration_us);
-        // Consumer::slots() is the number of readable samples, not free space.
-        shared.set_buffer_fill((consumer.slots() * 100 / self.layout.capacity) as u32);
-        let budget_us = output.len() as u64 * 1_000_000
-            / (u64::from(self.layout.sample_rate) * self.layout.channels as u64);
-        if !output.is_empty() && u64::from(duration_us) > budget_us {
-            shared.record_deadline_miss();
-        }
-    }
-
-    fn render_inner<T: OutputSample<S>, S: Copy>(
-        &mut self,
-        output: &mut [T],
-        consumer: &mut Consumer<S>,
-        shared: &AudioSharedState,
-    ) -> usize {
-        if shared.is_flushing() {
-            let generation = shared.flush_generation();
-            if generation != self.generation {
-                let available = consumer.slots();
-                if let Ok(chunk) = consumer.read_chunk(available) {
-                    chunk.commit_all();
-                }
-                self.generation = generation;
-                self.waiting = true;
-                self.recovering = false;
-                self.position_remainder = 0;
-                shared.acknowledge_flush(generation);
-            }
-            shared.set_buffering_state(BufferingState::Buffering);
-            return 0;
-        }
-        if !shared.is_playing() || shared.device_lost() {
-            shared.set_buffering_state(BufferingState::Idle);
-            return 0;
-        }
-        // Acquire EOF before reading slots: seeing EOF guarantees the final push
-        // is visible. A short track must drain even below either watermark.
-        let finished = shared.producer_finished();
-        let available = consumer.slots();
-        let requested = output.len() / self.layout.channels * self.layout.channels;
-        if requested == 0 {
-            return 0;
-        }
-        if available < self.layout.recovery && !finished {
-            shared.record_low_water();
-        }
-        if available == 0 && finished {
-            shared.set_buffering_state(BufferingState::Drained);
-            return 0;
-        }
-        let watermark = if self.recovering {
-            self.layout.recovery
-        } else {
-            self.layout.startup
-        };
-        // A callback larger than the ring must still progress once the ring is
-        // full. Never consume a partial channel frame.
-        let required = watermark.max(requested.min(self.layout.capacity));
-        if self.waiting && available < required && !finished {
-            shared.set_buffering_state(BufferingState::Buffering);
-            if self.recovering {
-                shared.record_missing_samples(requested);
-            }
-            return 0;
-        }
-        self.waiting = false;
-        let count = available.min(requested) / self.layout.channels * self.layout.channels;
-        if let Ok(chunk) = consumer.read_chunk(count) {
-            let (first, second) = chunk.as_slices();
-            T::write(&mut output[..count], first, second, shared.volume());
-            chunk.commit_all();
-        } else {
-            return 0;
-        }
-        // An in-flight callback can overlap a control request. Silence its
-        // output; the next callback acknowledges the flush before new pushes.
-        if shared.is_flushing() || self.generation != shared.flush_generation() {
-            output.fill(T::SILENCE);
-            return 0;
-        }
-        let frames = count / self.layout.channels;
-        let numerator = frames as u64 * 1_000_000_000 + self.position_remainder;
-        shared.advance_position(numerator / u64::from(self.layout.sample_rate));
-        self.position_remainder = numerator % u64::from(self.layout.sample_rate);
-        if count < requested && !finished {
-            self.waiting = true;
-            self.recovering = true;
-            shared.increment_underruns();
-            shared.record_missing_samples(requested - count);
-            shared.set_buffering_state(BufferingState::Buffering);
-        } else {
-            shared.set_buffering_state(BufferingState::Rendering);
-        }
-        count
     }
 }

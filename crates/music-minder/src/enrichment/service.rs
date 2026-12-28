@@ -382,16 +382,11 @@ fn calculate_match_score(
                     score -= 0.05; // Mild penalty otherwise
                 }
             }
-            "live" => {
-                // Penalize live unless path indicates it's expected
-                if !path_str.contains("live") && !path_str.contains("concert") {
-                    score -= 0.10;
-                }
+            "live" if !path_str.contains("live") && !path_str.contains("concert") => {
+                score -= 0.10;
             }
-            "remix" => {
-                if !path_str.contains("remix") {
-                    score -= 0.15;
-                }
+            "remix" if !path_str.contains("remix") => {
+                score -= 0.15;
             }
             _ => {}
         }

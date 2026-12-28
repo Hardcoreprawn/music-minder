@@ -182,7 +182,7 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
     // Seek slider - fills available space
     let seek_slider = slider(0.0..=1.0, display_pos, Message::PlayerSeekPreview)
         .on_release(Message::PlayerSeekRelease)
-        .step(0.001)
+        .step(0.001_f32)
         .width(Length::Fill)
         .style(theme::slider_style);
 
@@ -251,7 +251,7 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
     let volume_slider = slider(0.0..=MAX_VOLUME, volume_display, |v| {
         Message::PlayerVolumeChanged(v / MAX_VOLUME)
     })
-    .step(0.5)
+    .step(0.5_f32)
     .width(Length::Fixed(80.0))
     .style(theme::slider_style);
 

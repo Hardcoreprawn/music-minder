@@ -1078,7 +1078,9 @@ fn map_channels(samples: Vec<f32>, source: u16, output: u16) -> Vec<f32> {
             .flat_map(|sample| [sample, sample])
             .collect(),
         (2, 1) => samples
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|frame| (frame[0] + frame[1]) * 0.5)
             .collect(),
         _ => samples,

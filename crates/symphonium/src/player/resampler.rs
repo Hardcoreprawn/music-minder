@@ -152,8 +152,8 @@ impl Resampler {
                 ch_buf.extend(std::iter::repeat_n(0.0, pad_needed));
             }
 
-            let input_chunks: Vec<Vec<f32>> = self.input_buffer.drain(..).collect();
-            self.input_buffer = vec![Vec::new(); self.channels];
+            let input_chunks =
+                std::mem::replace(&mut self.input_buffer, vec![Vec::new(); self.channels]);
 
             match resampler.process(&input_chunks, None) {
                 Ok(resampled) => {
