@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.13](https://github.com/Hardcoreprawn/music-minder/compare/music-minder-v0.1.12...music-minder-v0.1.13) (2026-12-28)
+
+
+### ✨ Features
+
+* **enrichment:** add graceful degradation with enrichment levels ([20eb49c](https://github.com/Hardcoreprawn/music-minder/commit/20eb49c1b0713c69b83dfb87d8a6b9f6662fc7a1))
+* **player:** add OneDrive playback and modernize audio stack ([0c3120b](https://github.com/Hardcoreprawn/music-minder/commit/0c3120be7d7ce5d0bed102adc6d9decf27d5c3b0))
+
+
+### 🐛 Bug Fixes
+
+* **ci:** satisfy current-stable Clippy while retaining MSRV ([879d1ba](https://github.com/Hardcoreprawn/music-minder/commit/879d1ba64fe98cca3692281b9f5d9d5a09a1d597))
+* **config:** serialize settings read-modify-write updates ([4e9f1bc](https://github.com/Hardcoreprawn/music-minder/commit/4e9f1bc45ff86e54e0c7aec7a3f46975bbaf7f74))
+* **onedrive:** correct root browsing and bound browser sign-in ([0ecccce](https://github.com/Hardcoreprawn/music-minder/commit/0ecccce12b307002fb58752e24bdea74d043d083))
+* **onedrive:** resolve cache ownership and cancellation reviews ([5408394](https://github.com/Hardcoreprawn/music-minder/commit/5408394922f892a37592b1567aad58d6404543dd))
+* **player:** address cloud playback and review regressions ([0cf859a](https://github.com/Hardcoreprawn/music-minder/commit/0cf859ac5fa69003c0898d3b3d116ad2e97285a2))
+* **ui:** align enrichment order and keep overlays off player ([fabc7b0](https://github.com/Hardcoreprawn/music-minder/commit/fabc7b020b37f4999c400d2380a3f60464398098))
+
 ## [0.1.12](https://github.com/Hardcoreprawn/music-minder/compare/music-minder-v0.1.11...music-minder-v0.1.12) (2026-01-23)
 
 
