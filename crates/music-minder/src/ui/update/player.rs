@@ -719,6 +719,7 @@ fn do_play(player: &mut Player, s: &mut LoadedState) {
 
 /// Pause playback.
 fn do_pause(player: &mut Player, s: &mut LoadedState) {
+    s.cloud.supersede_preparation();
     tracing::debug!(target: "ui::commands", "do_pause() called");
     if let Err(e) = player.pause() {
         s.status_message = format!("Pause error: {e}");
@@ -729,6 +730,9 @@ fn do_pause(player: &mut Player, s: &mut LoadedState) {
 fn do_toggle(player: &mut Player, s: &mut LoadedState) {
     let ui_status = s.player_state.status;
     let real_status = player.state().status;
+    if real_status == player::PlaybackStatus::Playing {
+        s.cloud.supersede_preparation();
+    }
     tracing::debug!(
         target: "ui::commands",
         ui_status = ?ui_status,

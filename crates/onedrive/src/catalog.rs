@@ -31,6 +31,8 @@ pub struct CatalogSyncResult {
 /// applies duplicate IDs in provider order (the final duplicate wins), and
 /// commits only the final `deltaLink`. Intermediate pages are never checkpointed,
 /// so cancellation or request failure cannot leave a partial catalog snapshot.
+/// Cancellation while acquiring database access rolls back the items and cursor;
+/// once the atomic commit starts, it completes and is reported as success.
 pub async fn sync_catalog(
     pool: &SqlitePool,
     graph: &GraphClient,
@@ -142,7 +144,19 @@ pub async fn sync_catalog(
         }
     }
     let applied_changes = changes.len();
-    catalog::apply_delta_page(pool, source, initial_cursor, &final_cursor, &changes).await?;
+    catalog::apply_delta_page_cancellable(
+        pool,
+        source,
+        initial_cursor,
+        &final_cursor,
+        &changes,
+        cancellation.cancelled(),
+    )
+    .await
+    .map_err(|error| match error {
+        catalog::CatalogError::Cancelled => CatalogSyncError::Graph(GraphError::Cancelled),
+        error => CatalogSyncError::Catalog(error),
+    })?;
     tracing::debug!(
         traversed_items,
         applied_changes,
@@ -266,3 +280,6 @@ fn is_audio_file(name: &str) -> bool {
         )
     )
 }
+
+#[cfg(test)]
+mod tests;

@@ -6,12 +6,16 @@
 
 #### PR #48 review follow-up
 
-- Addressed the twelve current review comments: metadata-only cache hole
+- Addressed eighteen review comments: metadata-only cache hole
   planning, bounded Graph range downloads, real-schema native fixture checks,
   strict queue boundaries and stopped toggles, seek/volume preparation
   invalidation, cancellable initial device authorization and token installation,
   OS-temporary fixtures, and local details independent of cloud selection.
-- Native Rust 1.88 selected workspace library tests passed: **425 passed,
+  The latest six fixes add cross-process cache ownership, bounded 1 MiB ranges
+  with in-memory signed URL reuse, stopped remote seek protection, Ctrl-C
+  interruption of strict CLI probes, pause preparation invalidation, and
+  cancellation-aware catalog rollback before commit.
+- Native Rust 1.88 selected workspace library tests passed: **434 passed,
   0 failed, 2 ignored, 3 device probes filtered**. Strict workspace all-target
   Clippy, formatting and the native executable build passed.
 - Strict workspace all-target Clippy also passed with Rust 1.101, matching
@@ -19,7 +23,7 @@
   Clippy rules; the additional fixes preserve behavior and Rust 1.88 support.
 - All twelve Python harness tests passed with an owned portable Python 3.12.10
   interpreter; no global interpreter or shared service was changed.
-- Hosted Linux tests passed on the previous PR head; final-head hosted CI is
+- Hosted Linux tests and lint passed on PR head `879d1ba`; follow-up hosted CI is
   tracked on the PR and is not inferred from local checks. Native visual,
   real-account and hardware release prerequisites remain outstanding.
 

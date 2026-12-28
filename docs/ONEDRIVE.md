@@ -108,7 +108,8 @@ The existing top-level `music-minder list` continues to list local tracks.
 on a worker before opening output, drops the probe's cache lease, and reopens
 the immutable generation through the existing source factory. Probing may
 fetch verified ranges and write the cache; offline mode requires those ranges
-already cached. Cancellation/reopen/generation semantics are unchanged.
+already cached. Ctrl-C interrupts the probe's pending source read before
+waiting for its worker to finish; cancelled preparation never opens output.
 Strict cloud dry-run refuses unverified metadata without touching credentials,
 network, cache or devices; default dry-run retains local identity validation.
 Unknown device support is reported as unknown, never as a successful fidelity
@@ -130,8 +131,9 @@ requirements. Strict local/cloud planning runs on a worker before output is
 opened. Verified lossless integer 16/24/32-bit precision and exact source
 rate/channels with supported device I32 output are mandatory. Explicit reload
 or queue navigation can reopen a pinned remote factory, interrupting its old
-reader; strict probing may fetch/cache ranges. Seek/stop/source/account changes
-cancel obsolete planning; stale completions cannot replace the current source.
+reader; strict probing may fetch/cache ranges. Seek/pause/stop/source/account
+changes cancel obsolete planning; stale completions cannot replace the current source.
+Seeking a stopped remote source does not reopen it or restart playback.
 Session recreation retains queue items, repeat, shuffle order and cursor.
 Queue edits invalidate pending snapshots rather than losing the edits.
 
@@ -148,14 +150,21 @@ IDs across renames and moves. A deleted folder or a track moved outside the
 selection no longer appears in the selected cloud listing; offline records
 remain browseable. Failed or cancelled traversals do not advance the delta
 cursor or imply deletions, and an expired cursor triggers a complete rebuild.
+Cancellation while waiting for database access also preserves items and the
+cursor. Once transactional commit starts, it completes atomically rather than
+abandoning an uncertain commit.
 
 The provider uses the shared browser PKCE and cloud query/service APIs. The
 GUI opens the system browser, accepts personal-account sign-in, and allows
 folder selection and sync; cancellation or failed auth/sync keeps the saved
 catalog available offline. The progressive source
-seam uses bounded 64 KiB range requests by default, with a 15-second request
-deadline and two retries. This validates software behavior only and makes no
-claim about live-account availability, audio hardware, or playback quality.
+seam uses bounded 1 MiB range requests by default, with a 15-second request
+deadline and two retries. Signed URLs are reused only in memory for up to five
+minutes and refreshed on rejection; every fetched range still verifies the
+immutable generation before publication. The cache root has a retained
+cross-process exclusive lock, so a second GUI or CLI instance cannot recover
+or overwrite an active owner's files. This validates software behavior only and
+makes no claim about live-account availability, audio hardware, or playback quality.
 
 ## Deferred metadata writes: design only
 

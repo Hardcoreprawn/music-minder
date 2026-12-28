@@ -136,7 +136,7 @@ pub enum CloudChange {
     Delete(OneDriveIdentity),
 }
 
-/// Catalog validation, optimistic cursor conflict, or database failure.
+/// Catalog validation, optimistic cursor conflict, cancellation, or database failure.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     /// SQLite query or transaction failure.
@@ -151,6 +151,9 @@ pub enum CatalogError {
     /// Another page already advanced the source cursor; refetch before retrying.
     #[error("cloud delta cursor changed")]
     CursorConflict,
+    /// The caller cancelled before the transaction began committing.
+    #[error("cloud catalog update cancelled")]
+    Cancelled,
 }
 
 fn validate_source(source: &OneDriveSource) -> Result<(), CatalogError> {
@@ -337,11 +340,74 @@ pub async fn apply_delta_page(
     next_cursor: &str,
     changes: &[CloudChange],
 ) -> Result<(), CatalogError> {
+    apply_delta_page_cancellable(
+        pool,
+        source,
+        expected_cursor,
+        next_cursor,
+        changes,
+        std::future::pending(),
+    )
+    .await
+}
+
+/// Atomically apply a delta page unless `cancelled` resolves before commit starts.
+///
+/// Cancellation interrupts waiting for a pool connection or SQLite write access
+/// and explicitly rolls back all staged items and the cursor. Once commit starts
+/// it is awaited without cancellation, so a committed page is reported as success.
+pub async fn apply_delta_page_cancellable(
+    pool: &SqlitePool,
+    source: &OneDriveSource,
+    expected_cursor: Option<&str>,
+    next_cursor: &str,
+    changes: &[CloudChange],
+    cancelled: impl std::future::Future<Output = ()>,
+) -> Result<(), CatalogError> {
     validate_source(source)?;
     if next_cursor.is_empty() {
         return Err(CatalogError::InvalidInput("empty delta cursor"));
     }
-    let mut tx = pool.begin().await?;
+    tokio::pin!(cancelled);
+    let mut tx = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Err(CatalogError::Cancelled),
+        result = pool.begin() => result?,
+    };
+    let result = tokio::select! {
+        biased;
+        _ = &mut cancelled => Err(CatalogError::Cancelled),
+        result = apply_delta_page_in_transaction(
+            &mut tx, source, expected_cursor, next_cursor, changes,
+        ) => result,
+    };
+    if let Err(error) = result {
+        tx.rollback().await?;
+        return Err(error);
+    }
+    tokio::select! {
+        biased;
+        _ = &mut cancelled => {
+            tx.rollback().await?;
+            return Err(CatalogError::Cancelled);
+        }
+        _ = std::future::ready(()) => {}
+    }
+    tx.commit().await?;
+    tracing::debug!(
+        changes = changes.len(),
+        "Committed cloud catalog delta page"
+    );
+    Ok(())
+}
+
+async fn apply_delta_page_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    source: &OneDriveSource,
+    expected_cursor: Option<&str>,
+    next_cursor: &str,
+    changes: &[CloudChange],
+) -> Result<(), CatalogError> {
     // Acquire the write lock and compare the cursor before mutating any items.
     let updated = sqlx::query(
         "UPDATE onedrive_sources SET delta_cursor = ?
@@ -351,7 +417,7 @@ pub async fn apply_delta_page(
     .bind(&source.account_namespace)
     .bind(&source.drive_id)
     .bind(expected_cursor)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if updated.rows_affected() == 0 {
         let exists: bool = sqlx::query_scalar(
@@ -360,7 +426,7 @@ pub async fn apply_delta_page(
         )
         .bind(&source.account_namespace)
         .bind(&source.drive_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         return Err(if exists {
             CatalogError::CursorConflict
@@ -403,7 +469,7 @@ pub async fn apply_delta_page(
                 .bind(&item.e_tag)
                 .bind(item.size_bytes)
                 .bind(item.state)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             }
             CloudChange::Delete(_) => {
@@ -417,16 +483,11 @@ pub async fn apply_delta_page(
                 .bind(&source.account_namespace)
                 .bind(&source.drive_id)
                 .bind(&identity.item_id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             }
         }
     }
-    tx.commit().await?;
-    tracing::debug!(
-        changes = changes.len(),
-        "Committed cloud catalog delta page"
-    );
     Ok(())
 }
 

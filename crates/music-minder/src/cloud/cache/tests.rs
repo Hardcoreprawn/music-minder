@@ -6,7 +6,7 @@ impl Fixture {
     fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("music-minder-cache-tests-")
-            .tempdir()
+            .tempdir_in(std::env::current_dir().unwrap())
             .unwrap();
         Self(directory.path().to_path_buf(), Some(directory))
     }
@@ -37,6 +37,72 @@ fn key(item: &str, generation: &str) -> CacheKey {
 fn put(cache: &DiskCache, key: &CacheKey, bytes: &[u8], now: u64) {
     cache.admit(key, bytes.len() as u64, now).unwrap();
     cache.lease(key, now).unwrap().write(0, bytes, now).unwrap();
+}
+
+#[test]
+fn cache_ownership_subprocess() {
+    let Some(root) = std::env::var_os("MUSIC_MINDER_TEST_CACHE_ROOT") else {
+        return;
+    };
+    let result = DiskCache::open(CacheConfig::new(PathBuf::from(root)), 0);
+    if std::env::var_os("MUSIC_MINDER_TEST_CACHE_OPEN").is_some() {
+        let cache = result.unwrap();
+        let lease = cache.lease(&key("track", "v1"), 0).unwrap();
+        let mut bytes = [0; 4];
+        assert_eq!(lease.read_at(0, &mut bytes, 0).unwrap(), 4);
+        assert_eq!(&bytes, b"abcd");
+    } else {
+        assert!(matches!(result, Err(CacheError::AlreadyOpen)));
+    }
+}
+
+#[test]
+fn exclusive_process_owner_precedes_recovery_and_survives_handles_and_leases() {
+    let fixture = Fixture::new();
+    let cache = fixture.open(8, 100);
+    let key = key("track", "v1");
+    put(&cache, &key, b"abcd", 0);
+    let clone = cache.clone();
+    let lease = cache.lease(&key, 0).unwrap();
+    let pending = manifest_path(&fixture.0, 999).with_extension("pending");
+    fs::write(&pending, b"live unpublished data").unwrap();
+    let run_child = |can_open| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "cloud::cache::tests::cache_ownership_subprocess",
+                "--nocapture",
+            ])
+            .env("MUSIC_MINDER_TEST_CACHE_ROOT", &fixture.0)
+            .env_remove("MUSIC_MINDER_TEST_CACHE_OPEN");
+        if can_open {
+            command.env("MUSIC_MINDER_TEST_CACHE_OPEN", "1");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "child failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    };
+    drop(cache);
+    run_child(false);
+    assert_eq!(fs::read(&pending).unwrap(), b"live unpublished data");
+    drop(clone);
+    run_child(false);
+    assert_eq!(fs::read(&pending).unwrap(), b"live unpublished data");
+    let mut bytes = [0; 4];
+    lease.read_at(0, &mut bytes, 0).unwrap();
+    assert_eq!(&bytes, b"abcd");
+    drop(lease);
+    run_child(true);
+    assert!(!pending.exists());
+    assert!(fixture.0.join(LOCK_FILENAME).is_file());
+    let reopened = fixture.open(8, 100);
+    assert_eq!(reopened.used_bytes().unwrap(), 4);
 }
 
 #[test]

@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::play::OutputArgs;
 use crate::cloud::{CloudService, OneDriveConfig, list_selected_tracks, platform_token_store};
-use crate::playback::{observed_output, plan, plan_remote};
+use crate::playback::{PlaybackPlan, PlaybackPreferences, observed_output, plan, plan_remote};
 
 /// OneDrive commands are separate from the existing local `list` command.
 #[derive(Subcommand)]
@@ -199,8 +199,7 @@ async fn run_command_async(
             .await??;
             let probe_source = crate::cloud::source::queue_source(&track, factory.clone());
             let output_plan =
-                tokio::task::spawn_blocking(move || plan_remote(preferences, &probe_source))
-                    .await??;
+                prepare_remote_output(preferences, probe_source, &cancellation).await?;
             if verbose {
                 eprintln!("Output plan: {}", output_plan.report());
             }
@@ -691,6 +690,29 @@ fn token_store(session_only: bool) -> anyhow::Result<Arc<dyn onedrive::TokenStor
     })
 }
 
+async fn prepare_remote_output(
+    preferences: PlaybackPreferences,
+    source: symphonium::player::RemoteSource,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<PlaybackPlan> {
+    let factory = source.factory.clone();
+    let mut worker = tokio::task::spawn_blocking(move || plan_remote(preferences, &source));
+    let plan = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => {
+            factory.cancel();
+            let _cancelled_probe = worker.await.context("Cloud output probe worker failed")?;
+            anyhow::bail!("Cloud playback preparation cancelled by Ctrl-C");
+        }
+        result = &mut worker => result.context("Cloud output probe worker failed")??,
+    };
+    if cancellation.is_cancelled() {
+        factory.cancel();
+        anyhow::bail!("Cloud playback preparation cancelled by Ctrl-C");
+    }
+    Ok(plan)
+}
+
 fn cancellation_token() -> CancellationToken {
     let cancellation = CancellationToken::new();
     let signal = cancellation.clone();
@@ -758,6 +780,99 @@ mod tests {
     use clap::Parser;
 
     use crate::cli::commands::{Cli, Commands};
+
+    #[tokio::test]
+    async fn cloud_output_probe_cancels_its_pending_reader_before_worker_cleanup() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        struct PendingSource {
+            reading: Arc<AtomicBool>,
+            cancelled: Arc<AtomicBool>,
+        }
+        impl std::io::Read for PendingSource {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                self.reading.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !self.cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(std::io::Error::other("mock source cancelled or expired"))
+            }
+        }
+        impl std::io::Seek for PendingSource {
+            fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+                Ok(0)
+            }
+        }
+        impl crate::player::MediaSource for PendingSource {
+            fn is_seekable(&self) -> bool {
+                true
+            }
+            fn byte_len(&self) -> Option<u64> {
+                Some(1024)
+            }
+        }
+        struct Factory {
+            reading: Arc<AtomicBool>,
+            cancelled: Arc<AtomicBool>,
+        }
+        impl symphonium::player::SourceFactory for Factory {
+            fn open(
+                &self,
+            ) -> Result<Box<dyn crate::player::MediaSource>, symphonium::player::PlayerError>
+            {
+                Ok(Box::new(PendingSource {
+                    reading: self.reading.clone(),
+                    cancelled: self.cancelled.clone(),
+                }))
+            }
+            fn cancel(&self) {
+                self.cancelled.store(true, Ordering::Release);
+            }
+        }
+        let reading = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let factory = Arc::new(Factory {
+            reading: reading.clone(),
+            cancelled: cancelled.clone(),
+        });
+        let cancellation = CancellationToken::new();
+        let cancel_request = cancellation.clone();
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !reading.load(Ordering::Acquire) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("strict probe must start reading");
+            cancel_request.cancel();
+        });
+        let started = Instant::now();
+        let result = prepare_remote_output(
+            PlaybackPreferences {
+                output: crate::playback::OutputPreference::PreserveInteger,
+                ..Default::default()
+            },
+            symphonium::player::RemoteSource {
+                identity: "mock".into(),
+                extension: Some("wav".into()),
+                factory,
+            },
+            &cancellation,
+        )
+        .await;
+        cancel_task.await.unwrap();
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("cancelled by Ctrl-C")
+        );
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn cloud_client_id_prefers_explicit_input_then_saved_public_setting() {

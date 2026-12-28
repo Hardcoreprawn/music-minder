@@ -357,6 +357,9 @@ impl Player {
     /// Seek to a position (0.0 - 1.0).
     pub fn seek(&self, position: f32) -> Result<(), PlayerError> {
         let command = if let Some(source) = &self.active_source {
+            if self.state.read().status == PlaybackStatus::Stopped {
+                return Ok(());
+            }
             source.factory.cancel();
             let request_id = self
                 .load_request_id
@@ -689,6 +692,12 @@ mod tests {
         assert_eq!(factory.0.load(Ordering::Acquire), 2);
         assert!(source.factory.open().is_err());
         assert!(matches!(commands.recv().unwrap(), PlayerCommand::Stop));
+        player.state.write().status = PlaybackStatus::Stopped;
+        let stopped_generation = player.current_load_id();
+        player.seek(0.75).unwrap();
+        assert_eq!(player.current_load_id(), stopped_generation);
+        assert_eq!(factory.0.load(Ordering::Acquire), 2);
+        assert!(commands.try_recv().is_err());
         player.play_file(PathBuf::from("local.wav")).unwrap();
         assert_eq!(factory.0.load(Ordering::Acquire), 3);
         assert!(matches!(commands.recv().unwrap(), PlayerCommand::Load(_)));

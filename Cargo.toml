@@ -27,6 +27,7 @@ clap = { version = "4.5.53", features = ["derive", "env"] }
 dirs = "6.0"
 discographer = { path = "crates/discographer" }
 futures = "0.3.31"
+fs2 = "0.4.3"
 httpdate = "1.0"
 iced = { version = "0.14.0", features = ["tokio", "canvas", "image"] }
 image = "0.25"

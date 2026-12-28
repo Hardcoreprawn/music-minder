@@ -351,6 +351,147 @@ async fn failed_page_rolls_back_items_and_cursor_and_rejects_stale_pages() {
     ));
 }
 
+async fn seed_cancellation_page(pool: &SqlitePool, source: &OneDriveSource) -> CloudItem {
+    upsert_source(pool, source, "Cloud").await.unwrap();
+    let original = item(source, "existing");
+    apply_delta_page(
+        pool,
+        source,
+        None,
+        "original",
+        &[CloudChange::Upsert(original.clone())],
+    )
+    .await
+    .unwrap();
+    original
+}
+
+async fn assert_cancelled_page_unchanged(
+    pool: &SqlitePool,
+    source: &OneDriveSource,
+    original: CloudItem,
+) {
+    assert_eq!(list_items(pool, source).await.unwrap(), [original]);
+    assert_eq!(
+        list_sources(pool).await.unwrap()[0].delta_cursor.as_deref(),
+        Some("original")
+    );
+}
+
+#[tokio::test]
+async fn cancellation_while_waiting_for_pool_preserves_items_and_cursor() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261228000000_onedrive_catalog.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let source = make_source("cancel-pool");
+    let original = seed_cancellation_page(&pool, &source).await;
+    let mut changed = original.clone();
+    changed.title = Some("must-rollback".into());
+    let changes = [
+        CloudChange::Upsert(changed),
+        CloudChange::Upsert(item(&source, "new")),
+    ];
+    let held_connection = pool.acquire().await.unwrap();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    let operation = apply_delta_page_cancellable(
+        &pool,
+        &source,
+        Some("original"),
+        "must-rollback",
+        &changes,
+        async { cancelled.await.unwrap() },
+    );
+    tokio::pin!(operation);
+    std::future::poll_fn(|context| {
+        assert!(std::future::Future::poll(operation.as_mut(), context).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    cancel.send(()).unwrap();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), &mut operation)
+            .await
+            .unwrap(),
+        Err(CatalogError::Cancelled)
+    ));
+    drop(held_connection);
+    assert_cancelled_page_unchanged(&pool, &source, original).await;
+}
+
+#[tokio::test]
+async fn cancellation_while_waiting_for_sqlite_writer_preserves_items_and_cursor() {
+    let directory = tempfile::tempdir_in(".").unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(directory.path().join("cancel-writer.db"))
+        .create_if_missing(true)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261228000000_onedrive_catalog.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let source = make_source("cancel-writer");
+    let original = seed_cancellation_page(&pool, &source).await;
+    let mut changed = original.clone();
+    changed.title = Some("must-rollback".into());
+    let changes = [
+        CloudChange::Upsert(changed),
+        CloudChange::Upsert(item(&source, "new")),
+    ];
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("UPDATE onedrive_sources SET display_name = display_name")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    let operation = apply_delta_page_cancellable(
+        &pool,
+        &source,
+        Some("original"),
+        "must-rollback",
+        &changes,
+        async { cancelled.await.unwrap() },
+    );
+    tokio::pin!(operation);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut operation)
+            .await
+            .is_err()
+    );
+    assert_eq!(pool.num_idle(), 0, "the update holds the other connection");
+    cancel.send(()).unwrap();
+    // Poll cancellation before releasing the writer: the queued SQLite update
+    // may finish afterward, but its transaction must roll back, not commit.
+    tokio::select! {
+        biased;
+        result = &mut operation => panic!("rollback completed before writer released: {result:?}"),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+    }
+    writer.rollback().await.unwrap();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut operation)
+            .await
+            .unwrap(),
+        Err(CatalogError::Cancelled)
+    ));
+    assert_cancelled_page_unchanged(&pool, &source, original).await;
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn invalid_size_and_folder_replacement_do_not_mutate_persistence() {
     let (pool, source) = setup().await;

@@ -34,7 +34,9 @@ pub struct RemoteVersion {
 /// Bounded fetch and reader policy.
 #[derive(Clone, Debug)]
 pub struct PlaybackConfig {
-    /// Bytes per fetch (1..=8 MiB). Small chunks allow playback before completion.
+    /// Bytes per fetch (1..=8 MiB), default 1 MiB to amortize two generation
+    /// checks per range. Startup and uncached seeks wait for one bounded range;
+    /// callers can select smaller ranges when startup latency matters more.
     pub chunk_bytes: usize,
     /// Deadline for one cache/network read, including retries and resolution.
     pub read_timeout: Duration,
@@ -45,7 +47,7 @@ pub struct PlaybackConfig {
 impl Default for PlaybackConfig {
     fn default() -> Self {
         Self {
-            chunk_bytes: 64 * 1024,
+            chunk_bytes: 1024 * 1024,
             read_timeout: Duration::from_secs(15),
             retries: 2,
         }
@@ -170,7 +172,11 @@ impl DownloadResolver for GraphResolver {
 pub struct GraphTransport {
     resolver: Arc<dyn DownloadResolver>,
     http: reqwest::Client,
+    // Serialize fetches so a rejected URL cannot race a refreshed one.
+    signed_url: tokio::sync::Mutex<Option<(reqwest::Url, Instant)>>,
 }
+
+const SIGNED_URL_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 
 impl GraphTransport {
     /// Create a no-redirect, no-default-credentials download client.
@@ -190,6 +196,7 @@ impl GraphTransport {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|_| PlaybackError::Network)?,
+            signed_url: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -237,45 +244,70 @@ impl RangeTransport for GraphTransport {
                 return Err(PlaybackError::InvalidInput);
             }
             tokio::select! {
+                biased;
                 _ = cancellation.cancelled() => Err(PlaybackError::Cancelled),
                 result = async {
-            self.check_version(version, cancellation).await?;
-            // A download 401/403 permits only one fresh Graph resolution.
-            for refresh in 0..=1 {
-                let url = tokio::select! {
-                    _ = cancellation.cancelled() => return Err(PlaybackError::Cancelled),
-                    result = self.resolver.url() => result?,
-                };
-                if !(url.scheme() == "https"
-                    || (cfg!(test) && url.scheme() == "http"
-                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))))
-                    || !url.username().is_empty() || url.password().is_some()
-                {
-                    return Err(PlaybackError::InvalidResponse);
-                }
-                let response = self
-                    .http
-                    .get(url)
-                    .header(
-                        reqwest::header::RANGE,
-                        format!("bytes={}-{}", range.start, range.end - 1),
-                    )
-                    .header(reqwest::header::ACCEPT_ENCODING, "identity")
-                    .send()
-                    .await
-                    .map_err(|_| PlaybackError::Network)?;
-                match response.status().as_u16() {
-                    401 | 403 if refresh == 0 => continue,
-                    401 | 403 => return Err(PlaybackError::Expired),
-                    429 | 500..=599 => return Err(PlaybackError::Network),
-                    _ => {}
-                }
-                let bytes = read_response(response, version.size, range.clone()).await?;
-                // Revalidate before publishing, including refresh races.
-                self.check_version(version, cancellation).await?;
-                return Ok(bytes);
-            }
-            Err(PlaybackError::Expired)
+                    let mut signed_url = self.signed_url.lock().await;
+                    if let Err(error) = self.check_version(version, cancellation).await {
+                        if matches!(error, PlaybackError::VersionChanged) {
+                            *signed_url = None;
+                        }
+                        return Err(error);
+                    }
+                    // Keep the URL in memory for at most five minutes. A download
+                    // 401/403 invalidates it immediately and permits one refresh.
+                    // Transient retries retain it but repeat both version checks.
+                    for refresh in 0..=1 {
+                        if signed_url.as_ref().is_some_and(|(_, resolved)| {
+                            resolved.elapsed() >= SIGNED_URL_MAX_AGE
+                        }) {
+                            *signed_url = None;
+                        }
+                        if signed_url.is_none() {
+                            let url = self.resolver.url().await?;
+                            if !(url.scheme() == "https"
+                                || (cfg!(test) && url.scheme() == "http"
+                                    && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))))
+                                || !url.username().is_empty() || url.password().is_some()
+                            {
+                                return Err(PlaybackError::InvalidResponse);
+                            }
+                            *signed_url = Some((url, Instant::now()));
+                        }
+                        let url = signed_url.as_ref().ok_or(PlaybackError::Worker)?.0.clone();
+                        let response = self
+                            .http
+                            .get(url)
+                            .header(
+                                reqwest::header::RANGE,
+                                format!("bytes={}-{}", range.start, range.end - 1),
+                            )
+                            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                            .send()
+                            .await
+                            .map_err(|_| PlaybackError::Network)?;
+                        match response.status().as_u16() {
+                            401 | 403 => {
+                                *signed_url = None;
+                                if refresh == 0 {
+                                    continue;
+                                }
+                                return Err(PlaybackError::Expired);
+                            }
+                            429 | 500..=599 => return Err(PlaybackError::Network),
+                            _ => {}
+                        }
+                        let bytes = read_response(response, version.size, range.clone()).await?;
+                        // Revalidate before publishing, including refresh races.
+                        if let Err(error) = self.check_version(version, cancellation).await {
+                            if matches!(error, PlaybackError::VersionChanged) {
+                                *signed_url = None;
+                            }
+                            return Err(error);
+                        }
+                        return Ok(bytes);
+                    }
+                    Err(PlaybackError::Expired)
                 } => result,
             }
         })
@@ -698,7 +730,7 @@ mod tests {
     fn cache(budget: u64) -> (tempfile::TempDir, DiskCache, CacheKey) {
         let dir = tempfile::Builder::new()
             .prefix("progressive-test-")
-            .tempdir()
+            .tempdir_in(std::env::current_dir().unwrap())
             .unwrap();
         let mut config = CacheConfig::new(dir.path().join("cache"));
         config.max_bytes = budget;
@@ -741,7 +773,7 @@ mod tests {
 
     #[test]
     fn decodes_before_completion_and_seeks_actual_cached_and_uncached_samples() {
-        let bytes = wav(200_000);
+        let bytes = wav(800_000);
         let transport = SlowTransport::new(bytes.clone());
         let (_dir, cache, key) = cache(bytes.len() as u64);
         let (source, control) = ProgressiveSource::open(
@@ -772,7 +804,7 @@ mod tests {
             .decode_next_i32(|samples| decoded.extend_from_slice(samples))
             .unwrap()
             .unwrap();
-        assert_eq!(decoded[0], i32::from(sample(150_000)) << 16);
+        assert_eq!(decoded[0], i32::from(sample(600_000)) << 16);
         let before = transport.downloaded.load(Ordering::SeqCst);
         decoder.seek(0.0).unwrap();
         decoded.clear();
@@ -1106,7 +1138,7 @@ mod tests {
         version: RemoteVersion,
         resolutions: AtomicUsize,
         checks: AtomicUsize,
-        change_after_fetch: bool,
+        change_at_check: AtomicUsize,
     }
 
     impl DownloadResolver for TestResolver {
@@ -1114,7 +1146,7 @@ mod tests {
             Box::pin(async {
                 let check = self.checks.fetch_add(1, Ordering::SeqCst);
                 let mut version = self.version.clone();
-                if self.change_after_fetch && check > 0 {
+                if check >= self.change_at_check.load(Ordering::SeqCst) {
                     version.generation = "v2".into();
                 }
                 Ok(version)
@@ -1141,7 +1173,7 @@ mod tests {
             version: version(size),
             resolutions: AtomicUsize::new(0),
             checks: AtomicUsize::new(0),
-            change_after_fetch: changed,
+            change_at_check: AtomicUsize::new(if changed { 1 } else { usize::MAX }),
         });
         let transport = GraphTransport {
             resolver: resolver.clone(),
@@ -1149,8 +1181,163 @@ mod tests {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap(),
+            signed_url: tokio::sync::Mutex::new(None),
         };
         (transport, resolver)
+    }
+
+    #[tokio::test]
+    async fn default_ranges_amortize_metadata_and_reuse_signed_url_with_exact_bytes() {
+        let server = MockServer::start().await;
+        let bytes: Vec<u8> = (0..2 * 1024 * 1024 + 123)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let size = bytes.len();
+        let ranges = [
+            0..1024 * 1024,
+            1024 * 1024..2 * 1024 * 1024,
+            2 * 1024 * 1024..size,
+        ];
+        for range in &ranges {
+            Mock::given(method("GET"))
+                .and(path("/download"))
+                .and(header(
+                    "range",
+                    format!("bytes={}-{}", range.start, range.end - 1),
+                ))
+                .respond_with(
+                    ResponseTemplate::new(206)
+                        .insert_header(
+                            "content-range",
+                            format!("bytes {}-{}/{size}", range.start, range.end - 1),
+                        )
+                        .set_body_bytes(bytes[range.clone()].to_vec()),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let (transport, resolver) = http_transport(&server, size, false);
+        let expected = bytes.clone();
+        tokio::task::spawn_blocking(move || {
+            let (_dir, cache, key) = cache(size as u64);
+            let (mut source, _) = ProgressiveSource::open(
+                cache.clone(),
+                key,
+                version(size),
+                Some(Arc::new(transport)),
+                PlaybackConfig::default(),
+            )
+            .unwrap();
+            let mut first = [0; 1];
+            source.read_exact(&mut first).unwrap();
+            assert_eq!(first[0], expected[0]);
+            assert_eq!(cache.used_bytes().unwrap(), 1024 * 1024);
+            // An uncached seek fetches just its range, then a cached seek is free.
+            source
+                .seek(SeekFrom::Start((2 * 1024 * 1024) as u64))
+                .unwrap();
+            let mut tail = [0; 123];
+            source.read_exact(&mut tail).unwrap();
+            assert_eq!(tail, expected[2 * 1024 * 1024..]);
+            source.seek(SeekFrom::Start(0)).unwrap();
+            let mut played = vec![0; size];
+            source.read_exact(&mut played).unwrap();
+            assert_eq!(played, expected);
+            assert_eq!(cache.used_bytes().unwrap(), size as u64);
+        })
+        .await
+        .unwrap();
+        assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.checks.load(Ordering::SeqCst), 6);
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn reused_url_revalidates_generation_and_never_publishes_changed_range() {
+        let server = MockServer::start().await;
+        for (range, body) in [("0-3", b"abcd"), ("4-7", b"efgh")] {
+            Mock::given(method("GET"))
+                .and(path("/download"))
+                .and(header("range", format!("bytes={range}")))
+                .respond_with(
+                    ResponseTemplate::new(206)
+                        .insert_header("content-range", format!("bytes {range}/12"))
+                        .set_body_bytes(body.to_vec()),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let (transport, resolver) = http_transport(&server, 12, false);
+        resolver.change_at_check.store(3, Ordering::SeqCst);
+        tokio::task::spawn_blocking(move || {
+            let (_dir, cache, key) = cache(12);
+            let (mut source, _) = ProgressiveSource::open(
+                cache.clone(),
+                key.clone(),
+                version(12),
+                Some(Arc::new(transport)),
+                PlaybackConfig {
+                    chunk_bytes: 4,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut first = [0; 4];
+            source.read_exact(&mut first).unwrap();
+            assert_eq!(&first, b"abcd");
+            let error = source.read(&mut [0; 4]).unwrap_err();
+            assert!(matches!(
+                error.get_ref().unwrap().downcast_ref::<PlaybackError>(),
+                Some(PlaybackError::VersionChanged)
+            ));
+            assert_eq!(cache.used_bytes().unwrap(), 4);
+            assert_eq!(
+                cache.availability(&key, DiskCache::now()).unwrap().state,
+                CacheState::Invalidated
+            );
+        })
+        .await
+        .unwrap();
+        assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.checks.load(Ordering::SeqCst), 4);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn aged_url_is_resolved_again_before_download() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/download"))
+            .respond_with(
+                ResponseTemplate::new(206)
+                    .insert_header("content-range", "bytes 0-3/12")
+                    .set_body_bytes(b"abcd".to_vec()),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let (transport, resolver) = http_transport(&server, 12, false);
+        let cancellation = CancellationToken::new();
+        assert_eq!(
+            transport
+                .fetch(&version(12), 0..4, &cancellation)
+                .await
+                .unwrap(),
+            b"abcd"
+        );
+        transport.signed_url.lock().await.as_mut().unwrap().1 = Instant::now() - SIGNED_URL_MAX_AGE;
+        assert_eq!(
+            transport
+                .fetch(&version(12), 0..4, &cancellation)
+                .await
+                .unwrap(),
+            b"abcd"
+        );
+        assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 2);
+        assert_eq!(resolver.checks.load(Ordering::SeqCst), 4);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -1213,6 +1400,15 @@ mod tests {
             Err(PlaybackError::Expired)
         ));
         assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 2);
+        assert!(transport.signed_url.lock().await.is_none());
+        assert!(matches!(
+            transport
+                .fetch(&version(12), 0..4, &CancellationToken::new())
+                .await,
+            Err(PlaybackError::Expired)
+        ));
+        assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 4);
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 
     #[tokio::test]
@@ -1330,21 +1526,39 @@ mod tests {
     #[tokio::test]
     async fn http_cancellation_interrupts_a_stalled_download() {
         let server = MockServer::start().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let responses = calls.clone();
         Mock::given(method("GET"))
             .and(path("/download"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_bytes(vec![1; 12])
-                    .set_delay(Duration::from_secs(10)),
-            )
+            .respond_with(move |_: &wiremock::Request| {
+                let response = ResponseTemplate::new(206)
+                    .insert_header("content-range", "bytes 0-3/12")
+                    .set_body_bytes(b"abcd".to_vec());
+                if responses.fetch_add(1, Ordering::SeqCst) == 1 {
+                    response.set_delay(Duration::from_secs(10))
+                } else {
+                    response
+                }
+            })
             .mount(&server)
             .await;
-        let (transport, _) = http_transport(&server, 12, false);
+        let (transport, resolver) = http_transport(&server, 12, false);
+        assert_eq!(
+            transport
+                .fetch(&version(12), 0..4, &CancellationToken::new())
+                .await
+                .unwrap(),
+            b"abcd"
+        );
         let cancellation = CancellationToken::new();
         let cancel = cancellation.clone();
+        let observed = calls.clone();
         let started = Instant::now();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while observed.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             cancel.cancel();
         });
         assert!(matches!(
@@ -1352,5 +1566,18 @@ mod tests {
             Err(PlaybackError::Cancelled)
         ));
         assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.checks.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            transport
+                .fetch(&version(12), 0..4, &CancellationToken::new())
+                .await
+                .unwrap(),
+            b"abcd"
+        );
+        assert_eq!(resolver.resolutions.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.checks.load(Ordering::SeqCst), 5);
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
     }
 }

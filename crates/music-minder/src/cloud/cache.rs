@@ -30,10 +30,12 @@
 //! disk-space quota. A product presenting an entire-cache disk cap must reserve
 //! filesystem overhead separately or use an external filesystem quota.
 //!
-//! A cache directory must be private and owned by one application process.
-//! Duplicate opens within that process are rejected; cross-process sharing is
-//! deliberately unsupported. External/malformed files are explicit recovery
-//! errors, not included in the bound on files written by this cache.
+//! A cache directory must be private. An OS-exclusive lock is retained for the
+//! lifetime of all handles/leases; a second process is rejected before recovery.
+//! Duplicate opens within a process are also rejected (clone the existing
+//! handle). The empty lock file is never removed, avoiding lock-inode races.
+//! External/malformed files are explicit recovery errors, not included in the
+//! bound on files written by this cache.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -45,6 +47,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -52,6 +55,7 @@ const MAX_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CHUNKS: usize = 4096;
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
+const LOCK_FILENAME: &str = "owner.lock";
 static OPEN_ROOTS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
 /// Stable provider identity, deliberately unrelated to display names or URLs.
@@ -149,7 +153,7 @@ pub enum CacheError {
     /// Persisted bytes or metadata failed integrity validation.
     #[error("corrupt cache: {0}")]
     Corrupt(&'static str),
-    /// Cache was already opened in this process.
+    /// Cache is owned by an existing handle or another application process.
     #[error("cache directory is already open")]
     AlreadyOpen,
     /// Pinned/current entries leave insufficient space; no cap overrun occurs.
@@ -242,6 +246,7 @@ struct Manifest {
 
 struct Inner {
     config: CacheConfig,
+    ownership_lock: File,
     manifest: Manifest,
     // A failed persistence/cleanup operation requires reopen and recovery.
     failed: bool,
@@ -250,6 +255,7 @@ struct Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         if let Ok(mut roots) = open_roots().lock() {
+            let _ = FileExt::unlock(&self.ownership_lock);
             roots.remove(&self.config.root);
         }
     }
@@ -281,12 +287,27 @@ impl DiskCache {
         }
         fs::create_dir_all(&config.root)?;
         config.root = fs::canonicalize(&config.root)?;
-        {
+        let ownership_lock = {
             let mut roots = open_roots().lock().map_err(|_| CacheError::Worker)?;
-            if !roots.insert(config.root.clone()) {
+            if roots.contains(&config.root) {
                 return Err(CacheError::AlreadyOpen);
             }
-        }
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(config.root.join(LOCK_FILENAME))?;
+            FileExt::try_lock_exclusive(&file).map_err(|error| {
+                if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+                    CacheError::AlreadyOpen
+                } else {
+                    CacheError::Io(error)
+                }
+            })?;
+            roots.insert(config.root.clone());
+            file
+        };
         let manifest = match recover(&config.root) {
             Ok(manifest) => manifest,
             Err(error) => {
@@ -298,6 +319,7 @@ impl DiskCache {
         };
         let cache = Self(Arc::new(Mutex::new(Inner {
             config,
+            ownership_lock,
             manifest,
             failed: false,
         })));
@@ -1011,6 +1033,7 @@ fn recover(root: &Path) -> Result<Manifest, CacheError> {
 
 fn cleanup(root: &Path, manifest: &Manifest) -> Result<(), CacheError> {
     let mut keep = HashSet::new();
+    keep.insert(root.join(LOCK_FILENAME));
     keep.insert(manifest_path(root, manifest.revision));
     for (id, entry) in &manifest.entries {
         for chunk in &entry.chunks {
