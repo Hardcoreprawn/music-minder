@@ -216,8 +216,9 @@ impl OAuthClient {
         })
     }
 
-    /// Start a bounded loopback callback, then hand the authorization URL to the
-    /// caller's system-browser opener. The callback never logs its query string.
+    /// Hand the authorization URL to the caller's system-browser opener, then
+    /// bound both callback and token exchange by one cancellable deadline.
+    /// The callback never logs its query string.
     pub async fn authenticate_loopback<F>(
         &self,
         timeout: Duration,
@@ -227,6 +228,7 @@ impl OAuthClient {
     where
         F: FnOnce(&str) -> Result<(), AuthError>,
     {
+        let deadline = tokio::time::Instant::now() + timeout;
         let listener = TcpListener::bind(("localhost", 0))
             .await
             .map_err(|_| AuthError::Operation("loopback listener unavailable".into()))?;
@@ -239,7 +241,7 @@ impl OAuthClient {
         open_system_browser(flow.authorization_url())?;
         let callback = tokio::select! {
             _ = cancellation.cancelled() => return Err(AuthError::Cancelled),
-            result = tokio::time::timeout(timeout, receive_callback(&listener)) => {
+            result = tokio::time::timeout_at(deadline, receive_callback(&listener)) => {
                 match result {
                     Ok(result) => result?,
                     Err(_) => return Err(AuthError::Expired),
@@ -247,9 +249,14 @@ impl OAuthClient {
             }
         };
         let code = flow.callback_code(&callback)?;
-        let tokens = self
-            .exchange_code(&code, &flow.redirect_uri, &flow.verifier)
-            .await?;
+        let tokens = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(AuthError::Cancelled),
+            result = tokio::time::timeout_at(
+                deadline,
+                self.exchange_code(&code, &flow.redirect_uri, &flow.verifier),
+            ) => result.map_err(|_| AuthError::Expired)??,
+        };
         self.install(tokens).await?;
         Ok(())
     }
@@ -738,6 +745,30 @@ mod tests {
         assert_eq!(store.load().unwrap(), None);
     }
 
+    fn complete_loopback_callback(authorization_url: &str) -> Result<(), AuthError> {
+        let authorization = reqwest::Url::parse(authorization_url).unwrap();
+        let query: std::collections::HashMap<_, _> =
+            authorization.query_pairs().into_owned().collect();
+        let redirect = reqwest::Url::parse(&query["redirect_uri"]).unwrap();
+        assert_eq!(redirect.path(), "/");
+        let state = query["state"].clone();
+        let port = redirect.port().unwrap();
+        tokio::spawn(async move {
+            let mut stream = tokio::net::TcpStream::connect(("localhost", port))
+                .await
+                .unwrap();
+            stream
+                .write_all(format!(
+                    "GET /?code=mock-code&state={state} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+                ).as_bytes())
+                .await
+                .unwrap();
+            let mut response = [0; 512];
+            assert!(stream.read(&mut response).await.unwrap() > 0);
+        });
+        Ok(())
+    }
+
     #[tokio::test]
     async fn loopback_browser_handoff_exchanges_a_validated_pkce_callback() {
         let server = MockServer::start().await;
@@ -762,30 +793,7 @@ mod tests {
             .authenticate_loopback(
                 Duration::from_secs(5),
                 &CancellationToken::new(),
-                |authorization_url| {
-                    let authorization = reqwest::Url::parse(authorization_url).unwrap();
-                    let query: std::collections::HashMap<_, _> =
-                        authorization.query_pairs().into_owned().collect();
-                    let redirect = reqwest::Url::parse(&query["redirect_uri"]).unwrap();
-                    assert_eq!(redirect.path(), "/");
-                    let state = query["state"].clone();
-                    let port = redirect.port().unwrap();
-                    std::thread::spawn(move || {
-                        use std::{
-                            io::{Read, Write},
-                            net::TcpStream,
-                        };
-                        let mut stream = TcpStream::connect(("localhost", port)).unwrap();
-                        write!(
-                            stream,
-                            "GET /?code=mock-code&state={state} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
-                        )
-                        .unwrap();
-                        let mut response = [0; 512];
-                        let _ = stream.read(&mut response);
-                    });
-                    Ok(())
-                },
+                complete_loopback_callback,
             )
             .await
             .unwrap();
@@ -795,6 +803,71 @@ mod tests {
         assert!(
             String::from_utf8_lossy(&requests[0].body).contains("grant_type=authorization_code")
         );
+    }
+
+    #[tokio::test]
+    async fn loopback_token_exchange_honors_cancellation_and_deadline() {
+        for cancel_after_request in [true, false] {
+            let server = MockServer::start().await;
+            let requested = Arc::new(tokio::sync::Notify::new());
+            let notify_request = requested.clone();
+            Mock::given(method("POST"))
+                .and(path("/oauth2/v2.0/token"))
+                .respond_with(move |_: &wiremock::Request| {
+                    notify_request.notify_one();
+                    ResponseTemplate::new(200)
+                        .set_delay(Duration::from_secs(3))
+                        .set_body_json(serde_json::json!({
+                            "access_token": "late-access",
+                            "refresh_token": "late-refresh",
+                            "expires_in": 3600
+                        }))
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            let store = Arc::new(SessionTokenStore::default());
+            let client = OAuthClient::new(
+                OAuthClientConfig {
+                    client_id: "mock-client".into(),
+                    authority: server.uri(),
+                },
+                store.clone(),
+            )
+            .unwrap();
+            let cancellation = CancellationToken::new();
+            let cancel_request = cancellation.clone();
+            let cancel_task = tokio::spawn(async move {
+                requested.notified().await;
+                if cancel_after_request {
+                    cancel_request.cancel();
+                }
+            });
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                client.authenticate_loopback(
+                    Duration::from_millis(500),
+                    &cancellation,
+                    complete_loopback_callback,
+                ),
+            )
+            .await
+            .expect("token exchange must not outlive the authentication deadline");
+            if cancel_after_request {
+                assert!(matches!(result, Err(AuthError::Cancelled)));
+            } else {
+                assert!(matches!(result, Err(AuthError::Expired)));
+            }
+            tokio::time::timeout(Duration::from_secs(1), cancel_task)
+                .await
+                .expect("the token endpoint must receive the exchange request")
+                .unwrap();
+            assert!(store.load().unwrap().is_none());
+            assert!(matches!(
+                client.access_token().await,
+                Err(AuthError::Declined)
+            ));
+        }
     }
 
     #[tokio::test]

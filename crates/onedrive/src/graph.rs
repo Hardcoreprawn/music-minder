@@ -449,11 +449,12 @@ impl GraphClient {
         let mut segments = url
             .path_segments_mut()
             .map_err(|_| GraphError::InvalidResponse("invalid Graph base URL"))?;
-        segments
-            .push("drives")
-            .push(drive_id)
-            .push("items")
-            .push(item_id);
+        segments.push("drives").push(drive_id);
+        if item_id == "root" {
+            segments.push("root");
+        } else {
+            segments.push("items").push(item_id);
+        }
         if let Some(suffix) = suffix {
             segments.push(suffix);
         }
@@ -800,6 +801,34 @@ mod tests {
                 .iter()
                 .all(|request| request.headers.contains_key(reqwest::header::AUTHORIZATION))
         );
+    }
+
+    #[tokio::test]
+    async fn folder_children_use_root_alias_and_opaque_item_routes() {
+        let (oauth, _) = authenticated_client().await;
+        let graph = MockServer::start().await;
+        for route in [
+            "/v1.0/drives/d/root/children",
+            "/v1.0/drives/d/items/folder-id/children",
+        ] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "value": [{"id": "child", "name": "Albums", "folder": {}}]
+                })))
+                .expect(1)
+                .mount(&graph)
+                .await;
+        }
+        let client = graph_client(oauth, &graph);
+        for folder in ["root", "folder-id"] {
+            let children = client
+                .list_children("d", folder, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].id, "child");
+        }
     }
 
     #[tokio::test]

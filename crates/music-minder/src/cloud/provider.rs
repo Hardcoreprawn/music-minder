@@ -707,7 +707,7 @@ mod tests {
             .mount(&graph_server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/v1.0/drives/drive-id/items/root/children"))
+            .and(path("/v1.0/drives/drive-id/root/children"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "value": [
                     {"id":"selected-folder","name":"Music","folder":{"childCount":1}},

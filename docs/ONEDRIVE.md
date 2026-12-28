@@ -17,6 +17,8 @@ registered Microsoft application client ID. Without publisher/developer
 configuration, Sign in is unavailable even for a valid personal OneDrive account.
 This is missing application setup, not an enterprise-only authentication flow.
 The integration uses Microsoft's `consumers` authority for personal accounts.
+Browser sign-in cancellation and its deadline cover both the loopback callback
+and the token exchange; a stalled exchange must not install late credentials.
 
 ## App registration: publisher/developer only
 
