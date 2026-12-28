@@ -63,7 +63,7 @@ impl CoverCache {
         } else {
             "jpg"
         };
-        let path = self.cache_dir.join(format!("{}.{}", release_id, ext));
+        let path = self.cache_dir.join(format!("{release_id}.{ext}"));
 
         fs::write(&path, &cover.data)?;
         Ok(path)
@@ -77,12 +77,12 @@ impl CoverCache {
     /// Get the cache path for a release ID.
     fn cache_path(&self, release_id: &str) -> PathBuf {
         // Check for both jpg and png
-        let jpg_path = self.cache_dir.join(format!("{}.jpg", release_id));
+        let jpg_path = self.cache_dir.join(format!("{release_id}.jpg"));
         if jpg_path.exists() {
             return jpg_path;
         }
 
-        let png_path = self.cache_dir.join(format!("{}.png", release_id));
+        let png_path = self.cache_dir.join(format!("{release_id}.png"));
         if png_path.exists() {
             return png_path;
         }

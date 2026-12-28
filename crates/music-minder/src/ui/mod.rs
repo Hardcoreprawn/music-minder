@@ -1,9 +1,12 @@
 //! UI module for Music Minder.
 
 mod canvas;
+mod cloud;
 pub mod icons;
 mod messages;
+mod output;
 mod platform;
+mod playback_health;
 mod state;
 mod streams;
 pub mod theme;
@@ -11,12 +14,25 @@ mod update;
 mod views;
 
 use iced::widget::{container, text};
-use iced::{Element, Length, Subscription, Task, keyboard, time};
+use iced::{Element, Length, Subscription, Task, time};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Duration;
 
 pub use messages::Message;
 use state::AppState;
+
+// Keep subscription identity independent of pool handles and transient input changes.
+struct StreamData<T> {
+    id: &'static str,
+    data: T,
+}
+
+impl<T> Hash for StreamData<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
 
 pub struct MusicMinder {
     state: AppState,
@@ -32,7 +48,7 @@ impl MusicMinder {
         let init_db = Task::perform(
             async {
                 let db_start = Instant::now();
-                let result = crate::db::init_db("sqlite:music_minder.db")
+                let result = crate::db::init_db(&crate::config::database_url())
                     .await
                     .map_err(|e| e.to_string());
                 tracing::info!(
@@ -66,29 +82,44 @@ impl MusicMinder {
 
         // Scan subscription
         if s.is_scanning {
-            subscriptions.push(Subscription::run_with_id(
-                "scan-library",
-                streams::scan_stream(s.pool.clone(), s.scan_path.clone()),
+            subscriptions.push(Subscription::run_with(
+                StreamData {
+                    id: "scan-library",
+                    data: (s.pool.clone(), s.scan_path.clone()),
+                },
+                |input| streams::scan_stream(input.data.0.clone(), input.data.1.clone()),
             ));
         }
 
         // Preview subscription
         if s.preview_loading {
-            subscriptions.push(Subscription::run_with_id(
-                "preview-organize",
-                streams::preview_stream(
-                    s.pool.clone(),
-                    s.organize_pattern.clone(),
-                    s.organize_destination.clone(),
-                ),
+            subscriptions.push(Subscription::run_with(
+                StreamData {
+                    id: "preview-organize",
+                    data: (
+                        s.pool.clone(),
+                        s.organize_pattern.clone(),
+                        s.organize_destination.clone(),
+                    ),
+                },
+                |input| {
+                    streams::preview_stream(
+                        input.data.0.clone(),
+                        input.data.1.clone(),
+                        input.data.2.clone(),
+                    )
+                },
             ));
         }
 
         // Background file watcher - uses async channel to avoid blocking the runtime
         if s.watcher_state.active && !s.watcher_state.watch_paths.is_empty() {
-            subscriptions.push(Subscription::run_with_id(
-                "file-watcher",
-                streams::watcher_stream(s.watcher_state.watch_paths.clone()),
+            subscriptions.push(Subscription::run_with(
+                StreamData {
+                    id: "file-watcher",
+                    data: s.watcher_state.watch_paths.clone(),
+                },
+                |input| streams::watcher_stream(input.data.clone()),
             ));
         }
 
@@ -100,9 +131,8 @@ impl MusicMinder {
         // Audio playback is on a separate thread and unaffected by this rate.
         subscriptions.push(time::every(Duration::from_millis(16)).map(|_| Message::PlayerTick));
 
-        // Keyboard shortcuts - global within the app
-        subscriptions.push(keyboard::on_key_press(|key, modifiers| {
-            Some(Message::KeyPressed(key, modifiers))
+        subscriptions.push(iced::event::listen_with(|event, status, _window| {
+            update::keyboard::shortcut_message(event, status)
         }));
 
         Subscription::batch(subscriptions)
@@ -112,7 +142,7 @@ impl MusicMinder {
         let content: Element<Message> = match &self.state {
             AppState::Loading => text("Loading database...").size(30).into(),
             AppState::Loaded(s) => views::loaded_view(s),
-            AppState::Error(e) => text(format!("Error: {}", e))
+            AppState::Error(e) => text(format!("Error: {e}"))
                 .size(30)
                 .color([0.9, 0.0, 0.0])
                 .into(),
@@ -157,10 +187,43 @@ impl MusicMinder {
             return Task::none();
         };
 
+        if let Message::Cloud(message) = message {
+            return cloud::update(s, message);
+        }
+        let whole_library_operation = matches!(
+            message,
+            Message::OrganizePreviewPressed
+                | Message::OrganizeConfirmPressed
+                | Message::EnrichAddFromLibrary
+        );
+        let selected_local_operation = matches!(
+            message,
+            Message::EnrichmentIdentifyPressed
+                | Message::EnrichmentWriteTagsPressed
+                | Message::TrackDetailOpen(_)
+                | Message::TrackDetailIdentify
+                | Message::TrackDetailWriteTags
+        );
+        if (whole_library_operation || selected_local_operation)
+            && !cloud::local_operation_allowed(s, whole_library_operation)
+        {
+            s.status_message = "This operation supports local files only. Choose Local files only; OneDrive tags and files cannot be modified.".into();
+            return Task::none();
+        }
+
         match &message {
+            Message::PlaybackHealthClassified(report) => {
+                s.playback_report = Some(report.clone());
+                s.playback_classification_pending = false;
+            }
             // Navigation
             Message::SwitchPane(pane) => {
                 s.active_pane = *pane;
+                match pane {
+                    state::ActivePane::Library => s.focused_list = state::FocusedList::Library,
+                    state::ActivePane::NowPlaying => s.focused_list = state::FocusedList::Queue,
+                    _ => {}
+                }
             }
             Message::ToggleSidebar => {
                 s.sidebar_collapsed = !s.sidebar_collapsed;
@@ -200,27 +263,29 @@ impl MusicMinder {
                 s.tracks = tracks.clone();
                 s.tracks_loading = false;
                 s.tracks_total = Some(s.tracks.len() as i64);
+                cloud::rebuild_library(s);
                 s.status_message = format!("{} tracks loaded.", s.tracks.len());
             }
             Message::TracksLoaded(Err(e)) => {
                 s.tracks_loading = false;
-                s.status_message = format!("Error loading tracks: {}", e);
+                s.status_message = format!("Error loading tracks: {e}");
             }
 
             // Progressive loading: initial batch
             Message::TracksLoadedInitial(Ok((tracks, total))) => {
                 s.tracks = tracks.clone();
                 s.tracks_total = Some(*total);
+                cloud::rebuild_library(s);
                 let loaded = s.tracks.len();
 
                 if loaded as i64 >= *total {
                     // All tracks fit in initial batch
                     s.tracks_loading = false;
-                    s.status_message = format!("{} tracks loaded.", loaded);
+                    s.status_message = format!("{loaded} tracks loaded.");
                     return Task::none();
                 } else {
                     // More tracks to load - update status and kick off remaining load
-                    s.status_message = format!("Loaded {} of {} tracks...", loaded, total);
+                    s.status_message = format!("Loaded {loaded} of {total} tracks...");
                     return update::load_tracks_remaining_task(
                         s.pool.clone(),
                         loaded as i64,
@@ -230,7 +295,7 @@ impl MusicMinder {
             }
             Message::TracksLoadedInitial(Err(e)) => {
                 s.tracks_loading = false;
-                s.status_message = format!("Error loading tracks: {}", e);
+                s.status_message = format!("Error loading tracks: {e}");
             }
 
             // Progressive loading: initial batch with sorting
@@ -239,16 +304,17 @@ impl MusicMinder {
                 s.tracks_total = Some(*total);
                 s.sort_column = *sort_col;
                 s.sort_ascending = *ascending;
+                cloud::rebuild_library(s);
                 let loaded = s.tracks.len();
 
                 if loaded as i64 >= *total {
                     // All tracks fit in initial batch
                     s.tracks_loading = false;
-                    s.status_message = format!("{} tracks loaded.", loaded);
+                    s.status_message = format!("{loaded} tracks loaded.");
                     return Task::none();
                 } else {
                     // More tracks to load - update status and kick off remaining load
-                    s.status_message = format!("Loaded {} of {} tracks...", loaded, total);
+                    s.status_message = format!("Loaded {loaded} of {total} tracks...");
                     return update::load_tracks_remaining_sorted_task(
                         s.pool.clone(),
                         loaded as i64,
@@ -260,12 +326,13 @@ impl MusicMinder {
             }
             Message::TracksLoadedInitialSorted(Err(e)) => {
                 s.tracks_loading = false;
-                s.status_message = format!("Error loading tracks: {}", e);
+                s.status_message = format!("Error loading tracks: {e}");
             }
 
             // Progressive loading: remaining tracks
             Message::TracksLoadedMore(Ok(tracks)) => {
                 s.tracks.extend(tracks.iter().cloned());
+                cloud::rebuild_library(s);
                 s.tracks_loading = false;
                 s.status_message = format!("{} tracks loaded.", s.tracks.len());
             }
@@ -340,6 +407,7 @@ impl MusicMinder {
             }
 
             // Player messages
+            Message::Output(_) => return output::handle(s, message),
             Message::PlayerPlay
             | Message::PlayerPause
             | Message::PlayerToggle
@@ -454,4 +522,28 @@ fn pick_folder(on_pick: fn(Option<PathBuf>) -> Message) -> Task<Message> {
         },
         on_pick,
     )
+}
+
+#[cfg(test)]
+mod subscription_tests {
+    use super::StreamData;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    #[test]
+    fn transient_inputs_do_not_restart_an_active_operation() {
+        let identity = |id, data| {
+            let mut hasher = DefaultHasher::new();
+            StreamData { id, data }.hash(&mut hasher);
+            hasher.finish()
+        };
+        assert_eq!(
+            identity("scan-library", "original folder"),
+            identity("scan-library", "edited folder")
+        );
+        assert_ne!(
+            identity("scan-library", "same input"),
+            identity("preview-organize", "same input")
+        );
+    }
 }

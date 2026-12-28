@@ -45,7 +45,7 @@ use std::path::PathBuf;
 use crate::player::{self, Player, PlayerEvent};
 
 use super::super::messages::Message;
-use super::super::state::{CoverArtState, LoadedState};
+use super::super::state::LoadedState;
 use super::resolve_cover_art_task;
 
 // ============================================================================
@@ -58,6 +58,96 @@ use super::resolve_cover_art_task;
 /// MediaControlCommand is converted to the equivalent action and uses
 /// the same code path as direct UI messages.
 pub fn handle_player(s: &mut LoadedState, msg: Message) -> Task<Message> {
+    let msg = match msg {
+        Message::MediaControlCommand(player::MediaControlCommand::Next) => Message::PlayerNext,
+        Message::MediaControlCommand(player::MediaControlCommand::Previous) => {
+            Message::PlayerPrevious
+        }
+        Message::MediaControlCommand(player::MediaControlCommand::Play) => Message::PlayerPlay,
+        other => other,
+    };
+    if !matches!(
+        msg,
+        Message::PlayerTick
+            | Message::PlayerVisualizationTick
+            | Message::PlayerEvent(_)
+            | Message::MediaControlPoll
+    ) {
+        s.output.supersede();
+    }
+    if s.output.requires_planning() {
+        if let Message::PlayerPlayTrack(index) = msg {
+            let Some(track) = s.tracks.get(index) else {
+                return Task::none();
+            };
+            let mut queue = player::PlayQueue::new();
+            queue.add(player::QueueItem::from_path(PathBuf::from(&track.path)));
+            queue.skip_forward();
+            return super::super::output::prepare(s, queue);
+        }
+        if matches!(msg, Message::PlayerShuffleRandom) {
+            use rand::seq::SliceRandom;
+            let mut indices: Vec<_> = (0..s.tracks.len()).collect();
+            indices.shuffle(&mut rand::rng());
+            let mut queue = player::PlayQueue::new();
+            for index in indices.into_iter().take(25) {
+                queue.add(player::QueueItem::from_path(PathBuf::from(
+                    &s.tracks[index].path,
+                )));
+            }
+            queue.skip_forward();
+            return super::super::output::prepare(s, queue);
+        }
+        if let Some(player) = &s.player {
+            let resume = matches!(msg, Message::PlayerPlay)
+                && player.state().status == player::PlaybackStatus::Paused;
+            let restart_previous = matches!(msg, Message::PlayerPrevious)
+                && player.state().position > std::time::Duration::from_secs(3);
+            if !resume
+                && !restart_previous
+                && let Some(queue) = super::super::output::navigation(player.queue(), &msg)
+            {
+                return if matches!(msg, Message::PlayerPlay) {
+                    super::super::output::prepare(s, queue)
+                } else {
+                    super::super::output::prepare_navigation(s, queue)
+                };
+            }
+        }
+        if s.player.is_none() {
+            if let Message::PlayerVolumeChanged(volume) = msg {
+                if volume.is_finite() {
+                    s.player_state.volume = volume.clamp(0.0, 1.0);
+                }
+            } else if !matches!(msg, Message::PlayerTick | Message::PlayerVisualizationTick) {
+                s.status_message = "Choose a track first; preserve-integer output is opened only after source planning.".into();
+            }
+            return Task::none();
+        }
+    }
+    if matches!(
+        msg,
+        Message::PlayerStop
+            | Message::PlayerNext
+            | Message::PlayerPrevious
+            | Message::QueueJumpTo(_)
+            | Message::QueueClear
+            | Message::PlayerSelectDevice(_)
+            | Message::MediaControlCommand(
+                player::MediaControlCommand::Stop
+                    | player::MediaControlCommand::Next
+                    | player::MediaControlCommand::Previous
+            )
+    ) {
+        s.cloud.supersede_preparation();
+    }
+    if matches!(
+        msg,
+        Message::PlayerPlayTrack(_) | Message::PlayerShuffleRandom
+    ) {
+        s.cloud.cancel_playback();
+        s.cloud.current = None;
+    }
     // Log entry to diagnose if handler is being reached
     let is_tick = matches!(msg, Message::PlayerTick);
     if !is_tick {
@@ -116,14 +206,14 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
             } else if queue_has_current {
                 // Stopped but have a current track - reload and play
                 if let Err(e) = player.play_current() {
-                    s.status_message = format!("Play error: {}", e);
+                    s.status_message = format!("Play error: {e}");
                 } else {
                     on_track_changed(player, s);
                 }
             } else if queue_has_items {
                 // Start from the top of the queue
                 if let Err(e) = player.skip_forward() {
-                    s.status_message = format!("Play error: {}", e);
+                    s.status_message = format!("Play error: {e}");
                 } else {
                     on_track_changed(player, s);
                 }
@@ -172,8 +262,13 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
                 new_volume = vol,
                 "Volume changed"
             );
-            player.set_volume(vol);
-            s.player_state.volume = vol;
+            if let Err(error) = player.try_set_volume(vol) {
+                s.status_message = format!(
+                    "Volume unchanged: {error}. Native output requires 100%; select Device default and reload before changing gain."
+                );
+            } else {
+                s.player_state.volume = player.volume();
+            }
         }
 
         Message::PlayerPlayTrack(idx) => {
@@ -263,7 +358,24 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
             }
 
             s.player_state = real_state;
-            auto_queue_if_needed(player, s);
+            if s.playback_telemetry.is_none() || s.animation_tick.is_multiple_of(15) {
+                s.playback_telemetry = player
+                    .audio_shared()
+                    .map(|shared| super::super::playback_health::PlaybackTelemetry::sample(shared));
+            }
+            if s.active_pane == super::super::state::ActivePane::PlaybackHealth
+                && !s.playback_classification_pending
+                && (s.playback_report.is_none() || s.animation_tick.is_multiple_of(60))
+                && let Some(telemetry) = &s.playback_telemetry
+            {
+                s.playback_classification_pending = true;
+                tasks.push(super::super::playback_health::classify_snapshot_task(
+                    telemetry.observations.clone(),
+                ));
+            }
+            if !s.output.is_pending() {
+                auto_queue_if_needed(player, s);
+            }
 
             // === PHASE 3: Update visualization if playing ===
             if s.player_state.status == crate::player::PlaybackStatus::Playing
@@ -290,6 +402,10 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
             // Process commands directly using the already-borrowed player
             for cmd in commands {
                 tracing::debug!(target: "ui::media_control", command = ?cmd, "Processing media control");
+                if s.output.requires_planning() {
+                    tasks.push(Task::done(Message::MediaControlCommand(cmd)));
+                    continue;
+                }
                 match cmd {
                     player::MediaControlCommand::Play => {
                         do_play(player, s);
@@ -351,7 +467,7 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
 
         Message::PlayerSelectDevice(device_name) => {
             s.current_audio_device = device_name.clone();
-            s.status_message = format!("Audio device: {} (restart to apply)", device_name);
+            s.status_message = format!("Audio device: {device_name} (restart to apply)");
         }
 
         // Queue management messages
@@ -359,7 +475,7 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
             tracing::debug!(target: "ui::queue", index = idx, "Jumping to queue index");
             if player.queue_mut().jump_to(idx).is_some() {
                 if let Err(e) = player.load_and_play_current() {
-                    s.status_message = format!("Play error: {}", e);
+                    s.status_message = format!("Play error: {e}");
                 } else {
                     on_track_changed(player, s);
                 }
@@ -370,7 +486,7 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
             tracing::debug!(target: "ui::queue", index = idx, "Removing from queue");
             if let Some(removed) = player.queue_mut().remove(idx) {
                 let name = removed.display_title();
-                s.status_message = format!("Removed: {}", name);
+                s.status_message = format!("Removed: {name}");
             }
         }
 
@@ -378,7 +494,7 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
             tracing::debug!(target: "ui::queue", "Clearing queue");
             player.queue_mut().clear();
             if let Err(e) = player.stop() {
-                s.status_message = format!("Stop error: {}", e);
+                s.status_message = format!("Stop error: {e}");
             } else {
                 s.status_message = "Queue cleared".to_string();
             }
@@ -388,7 +504,7 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
             let current = player.queue().shuffle();
             player.queue_mut().set_shuffle(!current);
             let mode = if !current { "ON" } else { "OFF" };
-            s.status_message = format!("Shuffle: {}", mode);
+            s.status_message = format!("Shuffle: {mode}");
             tracing::debug!(target: "ui::queue", shuffle = !current, "Toggled shuffle");
         }
 
@@ -400,7 +516,7 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
                 crate::player::RepeatMode::All => "All",
                 crate::player::RepeatMode::One => "One",
             };
-            s.status_message = format!("Repeat: {}", mode_str);
+            s.status_message = format!("Repeat: {mode_str}");
             tracing::debug!(target: "ui::queue", mode = ?mode, "Cycled repeat mode");
         }
 
@@ -421,6 +537,51 @@ fn handle_player_inner(player: &mut Player, s: &mut LoadedState, msg: Message) -
 /// Returns a Task if the event requires async follow-up (e.g., cover art resolution).
 fn handle_player_event(event: PlayerEvent, _player: &Player, s: &mut LoadedState) -> Task<Message> {
     match event {
+        PlayerEvent::SourceLoaded {
+            identity,
+            request_id,
+            duration,
+            sample_rate,
+            channels,
+            bits_per_sample,
+            quality,
+            mut metadata,
+        } => {
+            let current = _player.queue().current();
+            let current_identity = current
+                .and_then(|item| item.source.as_ref().map(|source| source.identity.as_str()));
+            if !is_current_source_event(
+                &identity,
+                request_id,
+                current_identity,
+                _player.current_load_id(),
+            ) {
+                return Task::none();
+            }
+            s.cloud.current = s
+                .cloud
+                .tracks
+                .iter()
+                .find(|track| crate::cloud::source::engine_identity(&track.identity) == identity)
+                .cloned();
+            if metadata.title.is_none() {
+                metadata.title = current
+                    .and_then(|item| item.info.as_ref())
+                    .and_then(|info| info.title.clone());
+            }
+            s.player_state.current_track = None;
+            s.player_state.current_source = Some(identity);
+            s.player_state.duration = duration;
+            s.player_state.position = std::time::Duration::ZERO;
+            s.player_state.sample_rate = sample_rate;
+            s.player_state.channels = channels;
+            s.player_state.bits_per_sample = bits_per_sample;
+            s.player_state.quality = quality;
+            s.file_metadata = Some(metadata);
+            s.cover_art = Default::default();
+            sync_metadata(s);
+            Task::none()
+        }
         PlayerEvent::StatusChanged(status) => {
             tracing::debug!(target: "ui::events", "Received StatusChanged: {:?} -> {:?}", s.player_state.status, status);
             s.player_state.status = status;
@@ -437,8 +598,18 @@ fn handle_player_event(event: PlayerEvent, _player: &Player, s: &mut LoadedState
             quality,
             file_metadata,
         } => {
+            if _player
+                .queue()
+                .current()
+                .and_then(|item| item.path.as_ref())
+                .is_none_or(|current| current != &path)
+            {
+                return Task::none();
+            }
+            s.cloud.current = None;
             tracing::debug!(target: "ui::events", "Received TrackLoaded: {:?}", path.file_name());
             s.player_state.current_track = Some(path.clone());
+            s.player_state.current_source = None;
             s.player_state.duration = duration;
             s.player_state.position = std::time::Duration::ZERO;
             s.player_state.sample_rate = sample_rate;
@@ -453,13 +624,11 @@ fn handle_player_event(event: PlayerEvent, _player: &Player, s: &mut LoadedState
             sync_metadata(s);
 
             // Trigger cover art resolution for the new track
-            s.cover_art = CoverArtState {
-                current: None,
-                for_track: Some(path.clone()),
-                loading: true,
-                error: None,
-            };
-            resolve_cover_art_task(path, None)
+            if s.cover_art.begin(path.clone()) {
+                resolve_cover_art_task(path, None)
+            } else {
+                Task::none()
+            }
         }
 
         PlayerEvent::PositionChanged(position) => {
@@ -469,15 +638,56 @@ fn handle_player_event(event: PlayerEvent, _player: &Player, s: &mut LoadedState
 
         PlayerEvent::PlaybackFinished => {
             tracing::debug!(target: "ui::events", "Received PlaybackFinished");
-            // Auto-queue next track if needed (handled in PlayerTick)
-            Task::none()
+            advance_remote_queue_if_finished(_player)
+        }
+        PlayerEvent::SourcePlaybackFinished { request_id } => {
+            if request_id != _player.current_load_id() {
+                return Task::none();
+            }
+            tracing::debug!(target: "ui::events", "Received SourcePlaybackFinished");
+            advance_remote_queue_if_finished(_player)
         }
 
         PlayerEvent::Error(err) => {
             tracing::warn!(target: "ui::events", "Received Error: {}", err);
-            s.status_message = format!("Player error: {}", err);
+            s.status_message = format!("Player error: {err}");
             Task::none()
         }
+        PlayerEvent::SourceError { request_id, error } => {
+            if request_id != _player.current_load_id() {
+                return Task::none();
+            }
+            tracing::warn!(target: "ui::events", "Received cloud source error: {}", error);
+            s.status_message = format!("Cloud playback failed: {error}");
+            Task::none()
+        }
+    }
+}
+
+fn is_current_source_event(
+    identity: &str,
+    request_id: u64,
+    current_identity: Option<&str>,
+    current_request_id: u64,
+) -> bool {
+    request_id == current_request_id && current_identity == Some(identity)
+}
+
+fn advance_remote_queue_if_finished(player: &Player) -> Task<Message> {
+    let state = player.state();
+    if state.status == player::PlaybackStatus::Stopped
+        && let Some(current) = player.queue().current()
+        && current.path == state.current_track
+        && current.source.as_ref().map(|source| &source.identity) == state.current_source.as_ref()
+        && player
+            .queue()
+            .items()
+            .iter()
+            .any(|item| item.source.is_some())
+    {
+        Task::done(Message::PlayerNext)
+    } else {
+        Task::none()
     }
 }
 
@@ -492,7 +702,7 @@ fn handle_player_event(event: PlayerEvent, _player: &Player, s: &mut LoadedState
 fn do_play(player: &mut Player, s: &mut LoadedState) {
     tracing::debug!(target: "ui::commands", "do_play() called");
     if let Err(e) = player.play() {
-        s.status_message = format!("Play error: {}", e);
+        s.status_message = format!("Play error: {e}");
     }
     // No state update here - wait for StatusChanged event
 }
@@ -501,7 +711,7 @@ fn do_play(player: &mut Player, s: &mut LoadedState) {
 fn do_pause(player: &mut Player, s: &mut LoadedState) {
     tracing::debug!(target: "ui::commands", "do_pause() called");
     if let Err(e) = player.pause() {
-        s.status_message = format!("Pause error: {}", e);
+        s.status_message = format!("Pause error: {e}");
     }
 }
 
@@ -525,31 +735,34 @@ fn do_toggle(player: &mut Player, s: &mut LoadedState) {
         );
     }
     if let Err(e) = player.toggle() {
-        s.status_message = format!("Toggle error: {}", e);
+        s.status_message = format!("Toggle error: {e}");
         tracing::error!(target: "ui::commands", error = %e, "Toggle failed");
     }
 }
 
 /// Stop playback.
 fn do_stop(player: &mut Player, s: &mut LoadedState) {
+    s.cloud.supersede_preparation();
     tracing::debug!(target: "ui::commands", "do_stop() called");
     if let Err(e) = player.stop() {
-        s.status_message = format!("Stop error: {}", e);
+        s.status_message = format!("Stop error: {e}");
     }
 }
 
 /// Skip to next track.
 fn do_next(player: &mut Player, s: &mut LoadedState) {
+    s.cloud.supersede_preparation();
     if let Err(e) = player.skip_forward() {
-        s.status_message = format!("Next error: {}", e);
+        s.status_message = format!("Next error: {e}");
     }
     on_track_changed(player, s);
 }
 
 /// Skip to previous track (or restart if >3s in).
 fn do_previous(player: &mut Player, s: &mut LoadedState) {
+    s.cloud.supersede_preparation();
     if let Err(e) = player.previous() {
-        s.status_message = format!("Previous error: {}", e);
+        s.status_message = format!("Previous error: {e}");
     }
     on_track_changed(player, s);
 }
@@ -557,7 +770,7 @@ fn do_previous(player: &mut Player, s: &mut LoadedState) {
 /// Seek to position (0.0 - 1.0).
 fn do_seek(player: &mut Player, s: &mut LoadedState, position: f32) {
     if let Err(e) = player.seek(position) {
-        s.status_message = format!("Seek error: {}", e);
+        s.status_message = format!("Seek error: {e}");
     }
 }
 
@@ -585,7 +798,23 @@ fn do_seek_relative(player: &mut Player, s: &mut LoadedState, direction: souvlak
 /// The actual state update comes via TrackLoaded event.
 fn on_track_changed(player: &Player, s: &mut LoadedState) {
     if let Some(current) = player.queue().current() {
-        s.player_state.current_track = Some(current.path.clone());
+        s.player_state.current_track = current.path.clone();
+        s.player_state.current_source = current
+            .source
+            .as_ref()
+            .map(|source| source.identity.clone());
+        if let Some(source) = &current.source {
+            s.cloud.current = s
+                .cloud
+                .tracks
+                .iter()
+                .find(|track| {
+                    crate::cloud::source::engine_identity(&track.identity) == source.identity
+                })
+                .cloned();
+        } else {
+            s.cloud.current = None;
+        }
     }
     sync_metadata(s);
 }
@@ -673,9 +902,9 @@ fn shuffle_random_tracks(player: &mut Player, s: &mut LoadedState) {
     }
 
     if let Err(e) = player.skip_forward() {
-        s.status_message = format!("Shuffle error: {}", e);
+        s.status_message = format!("Shuffle error: {e}");
     } else {
-        s.status_message = format!("Shuffled {} random tracks", count);
+        s.status_message = format!("Shuffled {count} random tracks");
         s.auto_queue_enabled = true;
         on_track_changed(player, s);
     }
@@ -701,24 +930,22 @@ fn play_track_at_index(player: &mut Player, s: &mut LoadedState, idx: usize) -> 
     }
 
     if let Err(e) = player.play_file(path.clone()) {
-        s.status_message = format!("Failed to play: {}", e);
+        s.status_message = format!("Failed to play: {e}");
         return Task::none();
     }
 
-    s.status_message = format!("Playing: {} (+{} queued)", title, queued_count);
+    s.status_message = format!("Playing: {title} (+{queued_count} queued)");
     s.auto_queue_enabled = true;
 
     // Use the same track-changed flow as everything else
     on_track_changed(player, s);
 
     // Trigger cover art resolution
-    s.cover_art = CoverArtState {
-        current: None,
-        for_track: Some(path.clone()),
-        loading: true,
-        error: None,
-    };
-    resolve_cover_art_task(path, None)
+    if s.cover_art.begin(path.clone()) {
+        resolve_cover_art_task(path, None)
+    } else {
+        Task::none()
+    }
 }
 
 /// Auto-queue more tracks when running low.
@@ -744,5 +971,26 @@ fn auto_queue_if_needed(player: &mut Player, s: &mut LoadedState) {
             player.queue_file(PathBuf::from(&track.path));
         }
     }
-    s.status_message = format!("Auto-queued {} more tracks", add_count);
+    s.status_message = format!("Auto-queued {add_count} more tracks");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_current_source_event;
+
+    #[test]
+    fn same_identity_from_superseded_load_does_not_replace_selection() {
+        assert!(!is_current_source_event(
+            "account:drive:item",
+            7,
+            Some("account:drive:item"),
+            8,
+        ));
+        assert!(is_current_source_event(
+            "account:drive:item",
+            8,
+            Some("account:drive:item"),
+            8,
+        ));
+    }
 }

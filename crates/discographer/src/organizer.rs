@@ -84,7 +84,7 @@ pub fn preview_organize(
 
     let track_num = metadata
         .track_number
-        .map(|n| format!("{:02}", n))
+        .map(|n| format!("{n:02}"))
         .unwrap_or_else(|| "00".to_string());
 
     let path_str = pattern
@@ -121,7 +121,7 @@ pub fn organize_track(
     // Format track number with zero padding
     let track_num = metadata
         .track_number
-        .map(|n| format!("{:02}", n))
+        .map(|n| format!("{n:02}"))
         .unwrap_or_else(|| "00".to_string());
 
     // Substitute pattern variables
@@ -138,7 +138,7 @@ pub fn organize_track(
     // Create parent directories
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create directory: {:?}", parent))?;
+            .with_context(|| format!("Failed to create directory: {parent:?}"))?;
     }
 
     // Move or copy the file
@@ -146,9 +146,9 @@ pub fn organize_track(
         // If rename fails (cross-device), try copy + delete
 
         fs::copy(source_path, &dest_path)
-            .with_context(|| format!("Failed to copy file to: {:?}", dest_path))?;
+            .with_context(|| format!("Failed to copy file to: {dest_path:?}"))?;
         fs::remove_file(source_path)
-            .with_context(|| format!("Failed to remove source file: {:?}", source_path))?;
+            .with_context(|| format!("Failed to remove source file: {source_path:?}"))?;
     }
 
     Ok(dest_path)
@@ -169,7 +169,7 @@ pub fn undo_move(record: &MoveRecord) -> Result<()> {
     // Create parent directories for the original location
     if let Some(parent) = record.source.parent() {
         fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create directory: {:?}", parent))?;
+            .with_context(|| format!("Failed to create directory: {parent:?}"))?;
     }
 
     // Move the file back

@@ -249,7 +249,7 @@ mod tests {
                 println!("    Sample rates: {:?}", device.sample_rates);
             }
             if let Some(ch) = device.channels {
-                println!("    Channels: {}", ch);
+                println!("    Channels: {ch}");
             }
         }
     }

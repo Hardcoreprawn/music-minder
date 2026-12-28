@@ -17,7 +17,7 @@ pub fn selection_section(s: &LoadedState) -> Element<'_, Message> {
         text("TRACKS TO PROCESS")
             .size(typography::SIZE_TINY)
             .color(color::TEXT_MUTED),
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         button(
             row![
                 icon_sized(icons::PLUS, typography::SIZE_TINY).color(color::TEXT_SECONDARY),
@@ -39,11 +39,11 @@ pub fn selection_section(s: &LoadedState) -> Element<'_, Message> {
         container(
             column![
                 icon_sized(icons::FOLDER_OPEN, typography::SIZE_TITLE).color(color::TEXT_MUTED),
-                Space::with_height(spacing::SM),
+                Space::new().height(spacing::SM),
                 text("No tracks selected")
                     .size(typography::SIZE_BODY)
                     .color(color::TEXT_MUTED),
-                Space::with_height(spacing::XS),
+                Space::new().height(spacing::XS),
                 text("Add tracks from the Library to identify them")
                     .size(typography::SIZE_SMALL)
                     .color(color::TEXT_MUTED),
@@ -70,13 +70,13 @@ pub fn selection_section(s: &LoadedState) -> Element<'_, Message> {
                 let display_text = if artist.is_empty() || artist == "Unknown" {
                     title.to_string()
                 } else {
-                    format!("{} - {}", title, artist)
+                    format!("{title} - {artist}")
                 };
 
                 // Check if this track is selected for processing
                 let is_checked = enrich.checked_tracks.contains(&i);
 
-                let track_checkbox = checkbox("", is_checked)
+                let track_checkbox = checkbox(is_checked)
                     .on_toggle(move |checked| Message::EnrichTrackChecked(i, checked));
 
                 let remove_btn = button(
@@ -89,11 +89,11 @@ pub fn selection_section(s: &LoadedState) -> Element<'_, Message> {
                 container(
                     row![
                         track_checkbox,
-                        Space::with_width(spacing::SM),
+                        Space::new().width(spacing::SM),
                         text(display_text)
                             .size(typography::SIZE_SMALL)
                             .color(color::TEXT_SECONDARY),
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         remove_btn,
                     ]
                     .align_y(iced::Alignment::Center),
@@ -121,13 +121,10 @@ pub fn selection_section(s: &LoadedState) -> Element<'_, Message> {
     let total_count = enrich.selected_tracks.len();
 
     let footer = row![
-        text(format!(
-            "{} tracks • {} selected",
-            total_count, selected_count
-        ))
-        .size(typography::SIZE_TINY)
-        .color(color::TEXT_MUTED),
-        Space::with_width(Length::Fill),
+        text(format!("{total_count} tracks • {selected_count} selected"))
+            .size(typography::SIZE_TINY)
+            .color(color::TEXT_MUTED),
+        Space::new().width(Length::Fill),
         button(
             text("Clear All")
                 .size(typography::SIZE_TINY)
@@ -142,9 +139,9 @@ pub fn selection_section(s: &LoadedState) -> Element<'_, Message> {
     container(
         column![
             header,
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             track_list,
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             footer,
         ]
         .spacing(0),

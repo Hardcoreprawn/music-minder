@@ -155,7 +155,7 @@ fn path_construction_benchmarks(c: &mut Criterion) {
         b.iter(|| {
             let dir = black_box("/music");
             let filename = black_box("track.mp3");
-            let _path = format!("{}/{}", dir, filename);
+            let _path = format!("{dir}/{filename}");
         });
     });
 
@@ -163,7 +163,7 @@ fn path_construction_benchmarks(c: &mut Criterion) {
         b.iter(|| {
             let dir = black_box("/music/Classical/Composers/Beethoven");
             let filename = black_box("Symphony No. 9 in D minor, Op. 125 'Choral'.flac");
-            let _path = format!("{}/{}", dir, filename);
+            let _path = format!("{dir}/{filename}");
         });
     });
 
@@ -205,7 +205,7 @@ fn batch_scanning_benchmarks(c: &mut Criterion) {
             let mut metadata_list = Vec::with_capacity(50);
             for i in 0..50 {
                 metadata_list.push(TrackMetadata {
-                    title: black_box(format!("Track {}", i)),
+                    title: black_box(format!("Track {i}")),
                     artist: black_box("Test Artist".to_string()),
                     album: black_box("Test Album".to_string()),
                     duration: black_box(180000u64 + (i as u64 * 1000)),

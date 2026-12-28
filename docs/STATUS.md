@@ -1,8 +1,165 @@
 # Project Status Summary
 
-## Current Version: v0.2.1 (Phase B.3 & C.1 Complete)
+## Current Workspace: v0.1.12
 
-**207 tests passing** | **0 clippy warnings** | **5-crate modular architecture**
+### Validation checkpoint: 2026-12-28
+
+#### Final PR preparation
+
+- Native Windows Rust 1.88:
+  `cargo +1.88.0 check --locked --workspace --all-targets`,
+  `cargo +1.88.0 clippy --locked --keep-going --workspace --all-targets -- -D warnings`
+  and `cargo +1.88.0 fmt --all -- --check` passed.
+- `cargo +1.88.0 test --locked --workspace --lib -- --test-threads=2 --skip test_enumerate_audio_devices --skip test_device_trait_methods --skip test_output_callback_info_exists`
+  passed: **414 tests, 0 failed, 2 ignored, 3 device probes filtered**.
+  The first run exposed a Windows file-lock race in catalog-test cleanup;
+  the fixture now uses an OS-managed temporary directory instead of a
+  checkout-local database and immediate manual file deletion.
+- Power plans, including manufacturer-specific plans, are now informational;
+  plan names alone neither establish playback failure nor guarantee continuity.
+  Two focused power-plan regressions, strict Clippy, formatting and the native
+  executable rebuild passed.
+- Python harness tests could not be rerun on this Windows host because Python
+  is unavailable. The earlier 11-test harness result is not a new final run.
+- These are software checks, not live-account, native visual/accessibility or
+  hardware-fidelity verification. The manual OS-matrix workflow was not dispatched.
+
+#### Native UI feedback: layout and artwork fixes
+
+- Replaced the fixed 72-pixel now-playing footer with content-sized layout,
+  bounded metadata width and wrapping control groups.
+- Artwork views now share a persistent image handle rather than creating new
+  Iced cache identities every render. Only pending same-track requests are
+  deduplicated; explicit refresh retains displayed artwork while loading and
+  replaces its handle when bytes change. Failed refreshes remain retryable.
+- Native Rust 1.88 affected all-target check, the initial 15-test feedback batch,
+  four final artwork-transition tests, strict all-target Clippy, formatting and
+  the updated Windows executable build passed. The feedback batch also covered
+  the corrected OneDrive error guidance.
+- No app was stopped or restarted. New-layout visual confirmation and dynamic
+  thumbnail verification still require checking the updated running build;
+  software tests alone do not establish that native result.
+
+#### Personal OneDrive release prerequisite
+
+The authentication backend targets personal Microsoft accounts, not enterprise
+sign-in. However, this development build does not bundle a registered Music
+Minder client ID. Its publisher must configure that application identity before
+ordinary users can sign in and consent; listeners must not be instructed to
+create an Entra tenant or register an app. The software tests below do not prove
+a ready-to-use consumer login or live Microsoft service access.
+
+#### Final GUI integer-fidelity consumer: complete and software-validated
+
+The final bounded modernization/OneDrive/software-fidelity code task is complete.
+**Settings → Audio → Output fidelity** persists Device default / Preserve integer.
+Selection does not modify active playback or raise gain: set volume to 100%
+deliberately and use **Reload current source**, stopped Play or a new track
+selection. Requested and active sessions are displayed separately. Queue
+advancement retains the active mode; session format changes preserve all queue
+items, shuffle order, repeat and cursor. Queue edits, stop/seek and source/account
+changes invalidate obsolete planning. Strict local/cloud planning uses the
+shared CLI/core API on a worker before opening output; default output does not
+add a source probe. Unsupported formats/devices and non-unity native gain are
+refused without fallback. Strict remote probes may fetch/cache ranges.
+
+Final native Windows Rust 1.88 results, using the isolated Rust homes and
+`target\native-windows-msrv-1.88.0`, with one validator and six Cargo workers:
+
+| Exact command | Result |
+| --- | --- |
+| `cargo +1.88.0 check --locked -p music-minder --all-targets` | Passed |
+| `cargo +1.88.0 test --locked -p music-minder --lib gui_output -- --test-threads=2` | 5 passed |
+| `cargo +1.88.0 test --locked -p music-minder --lib playback -- --test-threads=2` | 30 passed |
+| `cargo +1.88.0 test --locked -p music-minder --lib ui::cloud::tests -- --test-threads=2` | 7 passed |
+| `cargo +1.88.0 test --locked -p music-minder --lib config::tests -- --test-threads=2` | 4 passed |
+| `cargo +1.88.0 test --locked -p symphonium --lib fidelity -- --test-threads=2` | 4 passed |
+| `cargo +1.88.0 test --locked -p symphonium --lib remote_seek_stop_and_replacement_cancel_source_and_reject_stale_start -- --test-threads=2` | 1 passed |
+| `cargo +1.88.0 clippy --locked --keep-going -p music-minder --all-targets -- -D warnings` | Passed |
+| `cargo +1.88.0 fmt --all` | Passed |
+| `cargo +1.88.0 fmt --all -- --check` | Passed |
+| `cargo +1.88.0 build --locked -p music-minder --bin music-minder` | Passed; updated usable native binary |
+| `target\native-windows-msrv-1.88.0\debug\music-minder.exe --help` | Passed |
+| `target\native-windows-msrv-1.88.0\debug\music-minder.exe play --help` | Passed |
+| `target\native-windows-msrv-1.88.0\debug\music-minder.exe cloud play --help` | Passed |
+
+The 51 selected tests are mock/pure/software regressions, not GUI/device proof.
+Initial compile/type and Clippy findings introduced during this task were fixed;
+the final commands above passed. No GUI, browser, real account, audio device or
+profile actions were run. Native visual/accessibility, live-service/account,
+audio-device/driver fidelity and remaining OS-matrix gates remain unverified.
+No hardware bit-perfect claim, commits, pushes, shared-service disruption or new
+backend work. The existing dirty worktree was preserved; bounded validator
+processes exited and no new background helper/service was left running.
+
+#### OneDrive GUI integration: implemented and software-validated
+
+- Windows-first personal-account browser PKCE, public client-ID setup, explicit
+  DPAPI/session-only storage, stable folder selection, sync and saved-catalog browsing.
+- Cloud music appears alongside local tracks in the virtualized library with
+  typed identities, shared search/sort/selection and read-only operation guards.
+- GUI play/queue and CLI `cloud play` share the progressive cache/player path.
+  Remote seek cancels a pending read before reopening; stale account/source
+  completions cannot start a superseded source. Local playback remains supported.
+- Cache defaults: 2 GiB downloaded payload, 30-day retention and LRU eviction.
+  Partial cached coverage is not a complete offline download.
+
+Latest native Windows Rust 1.88 gates (all passed):
+
+```text
+cargo +1.88.0 check --locked -p music-minder -p symphonium --all-targets
+cargo +1.88.0 clippy --locked --keep-going -p music-minder -p symphonium --all-targets -- -D warnings
+cargo +1.88.0 fmt --all
+cargo +1.88.0 fmt --all -- --check
+cargo +1.88.0 build --locked -p music-minder --bin music-minder
+target\native-windows-msrv-1.88.0\debug\music-minder.exe --help
+target\native-windows-msrv-1.88.0\debug\music-minder.exe cloud play --help
+```
+
+Focused account/library/source regression gates passed before the final build;
+the broader workspace suites below were not rerun for this integration.
+Post-cancellation-fix selectors (all passed):
+
+```text
+cargo +1.88.0 test --locked -p music-minder --lib factory_cancel_interrupts_pending_read_without_publishing_and_can_reopen -- --nocapture
+cargo +1.88.0 test --locked -p symphonium --lib remote_seek_stop_and_replacement_cancel_source_and_reject_stale_start
+cargo +1.88.0 test --locked -p symphonium --lib remote_source_load_and_seek_use_decoder_without_a_filesystem_path
+cargo +1.88.0 test --locked -p music-minder --lib cloud_source_reopens_from_cached_ranges_and_advances_as_pathless_queue_item
+cargo +1.88.0 test --locked -p symphonium --lib player::queue::tests
+cargo +1.88.0 test --locked -p symphonium --lib precision_request_selects_i32_only_and_never_resamples_or_maps_channels
+cargo +1.88.0 test --locked -p symphonium --lib native_gain_is_refused_before_device_access
+```
+
+The pending-read test measured cancellation at **468.4 µs**, asserting **<1 s**
+against a **15 s** read deadline; it also checks unchanged output, no cached
+publication and successful reopening. The local queue selector passed 18 tests.
+These are mocked/no-device software results, not native hardware fidelity proof.
+The updated binary is `target\native-windows-msrv-1.88.0\debug\music-minder.exe`.
+Native visual/accessibility, live Microsoft account/service, macOS and audio-device
+verification remain outstanding; hardware bit-perfect playback is not claimed.
+
+#### Earlier dependency-upgrade baseline
+
+**Linux: 405 tests passed, 0 failed, 2 ignored** | **Strict all-target Clippy passed** | **6-crate Cargo workspace**
+
+- `cargo fmt --all -- --check`: passed.
+- `cargo clippy --workspace --all-targets --keep-going --locked -- -D warnings`: passed.
+- `cargo test --workspace --lib --bins --tests --locked -- --test-threads=2`: passed across 10 suites; benchmark executables were not run.
+- `cargo test -p music-minder --lib --locked cloud::playback:: -- --test-threads=2`: all 17 progressive playback tests passed.
+- `cargo +1.88.0 check --workspace --all-targets --locked`: passed on Linux, verifying the declared MSRV for this platform.
+- Native Windows with Rust 1.88: locked all-target workspace check, formatting, and main binary build passed; `music-minder.exe --help` exited successfully with usage and command output verified.
+- Native Windows software regressions: 17 OneDrive, 97 audio-engine, and 49 app-cloud tests passed; three device-probing tests were explicitly filtered out.
+
+This is a post-upgrade software checkpoint for Iced 0.14 and Reqwest 0.13.
+OneDrive authentication, catalog/indexing, cache rotation, and progressive playback
+had mocked/software coverage at that baseline; GUI integration is now covered above.
+macOS validation, visual/accessibility checks, audio-device fidelity, and live
+OneDrive still need separate verification.
+
+## Historical Milestone Notes
+
+The sections below retain earlier development notes. Their performance figures
+and older module layouts are not fresh measurements of the current workspace.
 
 ### Latest Achievements
 
@@ -62,7 +219,7 @@
 ### Phase 1: Foundation
 
 - ✅ Cargo project with Rust 2024 edition
-- ✅ Dependencies: Iced 0.13 (UI), Tokio (async), SQLx (SQLite), Lofty (metadata), Clap (CLI)
+- ✅ Dependencies: Iced 0.14 (UI), Reqwest 0.13 (Rustls HTTP), Tokio (async), SQLx 0.8.6 (SQLite), Lofty (metadata), Clap (CLI). Declared workspace MSRV: Rust 1.88 (Linux all-target check passed; native OS matrix pending); SQLx 0.9 deferred because it requires Rust 1.94.
 - ✅ Database schema (Artists, Albums, Tracks)
 - ✅ Automatic migrations on startup
 - ✅ Optimized build configuration (LTO, reduced features)

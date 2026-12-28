@@ -17,10 +17,13 @@ pub mod helpers;
 mod layout;
 mod library;
 pub mod loading;
+mod onedrive_settings;
+mod playback_health;
 mod player;
 mod settings;
 pub mod toast;
 mod track_detail;
 
 pub use layout::loaded_view;
+pub use onedrive_settings::onedrive_settings;
 pub use toast::ToastQueue;

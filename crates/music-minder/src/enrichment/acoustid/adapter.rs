@@ -55,11 +55,8 @@ fn convert_recording_to_identifications(
     let title = recording.title.clone();
     let recording_id = recording.id.clone();
 
-    eprintln!(
-        "[DEBUG ACOUSTID] Recording ID from AcoustID: {}",
-        recording_id
-    );
-    eprintln!("[DEBUG ACOUSTID] Title: {:?}", title);
+    eprintln!("[DEBUG ACOUSTID] Recording ID from AcoustID: {recording_id}");
+    eprintln!("[DEBUG ACOUSTID] Title: {title:?}");
 
     let duration = recording
         .duration

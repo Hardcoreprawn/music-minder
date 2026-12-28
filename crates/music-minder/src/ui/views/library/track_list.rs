@@ -11,12 +11,17 @@ use crate::ui::icons::{self, icon_sized};
 use crate::ui::messages::Message;
 use crate::ui::state::{LoadedState, SortColumn, virtualization as virt};
 use crate::ui::theme::{self, color, radius, spacing, typography};
-use crate::ui::views::helpers::{calc_visible_range, format_from_path, is_lossless};
+use crate::ui::views::helpers::{
+    LIBRARY_SCROLL_ID, calc_visible_range, format_from_path, is_lossless,
+};
 
 /// Renders virtualized track list with play buttons
 pub fn track_list(state: &LoadedState) -> Element<'_, Message> {
     // Check for empty library state first
-    if state.tracks.is_empty() && !state.tracks_loading {
+    if state.tracks.is_empty()
+        && (state.cloud.tracks.is_empty() || state.cloud.local_only)
+        && !state.tracks_loading
+    {
         return empty_library_state();
     }
 
@@ -26,23 +31,7 @@ pub fn track_list(state: &LoadedState) -> Element<'_, Message> {
     }
 
     // Use filtered indices if filtering is active, otherwise show all tracks
-    let display_indices: &[usize] = if state.filtered_indices.is_empty()
-        && state.search_query.is_empty()
-        && state.filter_format.is_none()
-        && state.filter_lossless.is_none()
-    {
-        // No filtering - create indices for all tracks (done inline)
-        &[]
-    } else {
-        &state.filtered_indices
-    };
-
-    // Get total count for virtualization
-    let total_count = if display_indices.is_empty() && state.search_query.is_empty() {
-        state.tracks.len()
-    } else {
-        display_indices.len()
-    };
+    let total_count = state.library_entries.len();
 
     // Check for empty search/filter results
     if total_count == 0 {
@@ -62,58 +51,149 @@ pub fn track_list(state: &LoadedState) -> Element<'_, Message> {
     let keyboard_selection = state.library_selection;
 
     // Build track rows based on whether we're filtering or not
-    let items: Vec<Element<Message>> =
-        if display_indices.is_empty() && state.search_query.is_empty() {
-            // No filtering - iterate directly over tracks slice
-            state.tracks[start..end]
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    let idx = start + i; // actual track index
-                    let visual_idx = idx; // visual index (same when not filtering)
-                    let is_enrichment_selected = enrichment_selected == Some(idx);
-                    let is_keyboard_selected = keyboard_selection == Some(visual_idx);
-                    track_row(
-                        t,
-                        idx,
-                        is_enrichment_selected,
-                        is_keyboard_selected,
-                        visual_idx,
-                    )
-                })
-                .collect()
-        } else {
-            // Filtering active - use filtered indices
-            display_indices[start..end]
-                .iter()
-                .enumerate()
-                .map(|(i, &idx)| {
-                    let visual_idx = start + i; // index in displayed list
-                    let is_enrichment_selected = enrichment_selected == Some(idx);
-                    let is_keyboard_selected = keyboard_selection == Some(visual_idx);
-                    if let Some(t) = state.tracks.get(idx) {
-                        track_row(
-                            t,
-                            idx,
-                            is_enrichment_selected,
-                            is_keyboard_selected,
-                            visual_idx,
+    let items: Vec<Element<Message>> = state.library_entries[start..end]
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let visual_idx = start + i;
+            if let crate::ui::cloud::LibraryEntry::Cloud(index) = entry {
+                let track = &state.cloud.tracks[*index];
+                let identity =
+                    soundstore::catalog::SourceIdentity::OneDrive(track.identity.clone());
+                let title = track
+                    .title
+                    .as_deref()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or("OneDrive track");
+                let location = track
+                    .display_path
+                    .as_ref()
+                    .map(|path| path.0.as_str())
+                    .unwrap_or("Remote location unavailable");
+                let bg = if keyboard_selection == Some(visual_idx) {
+                    color::PRIMARY
+                } else if visual_idx.is_multiple_of(2) {
+                    color::BASE
+                } else {
+                    color::SURFACE
+                };
+                return container(
+                    row![
+                        container(
+                            row![
+                                button("▶")
+                                    .padding([spacing::XS, spacing::SM])
+                                    .style(theme::button_ghost)
+                                    .on_press(Message::Cloud(
+                                        crate::ui::cloud::CloudMessage::Play(
+                                            identity.clone(),
+                                            false
+                                        )
+                                    )),
+                                button("+")
+                                    .padding([spacing::XS, spacing::SM])
+                                    .style(theme::button_ghost)
+                                    .on_press(Message::Cloud(
+                                        crate::ui::cloud::CloudMessage::Play(identity, true)
+                                    )),
+                            ]
+                            .align_y(iced::Alignment::Center),
                         )
-                    } else {
-                        Space::with_height(Length::Fixed(virt::TRACK_ROW_HEIGHT)).into()
-                    }
+                        .width(Length::Fixed(70.0)),
+                        container(
+                            text("—")
+                                .size(typography::SIZE_TINY)
+                                .color(color::TEXT_MUTED)
+                        )
+                        .width(Length::Fixed(20.0))
+                        .center_x(Length::Fixed(20.0)),
+                        container(tooltip(
+                            button(
+                                row![
+                                    text(title)
+                                        .size(typography::SIZE_SMALL)
+                                        .color(color::TEXT_PRIMARY),
+                                    Space::new().width(spacing::SM),
+                                    text("OneDrive • read-only")
+                                        .size(typography::SIZE_TINY)
+                                        .color(color::TEXT_MUTED),
+                                ]
+                                .align_y(iced::Alignment::Center),
+                            )
+                            .on_press(Message::LibrarySelectIndex(visual_idx))
+                            .width(Length::Fill)
+                            .style(theme::button_ghost),
+                            text(location).size(typography::SIZE_TINY),
+                            tooltip::Position::Top,
+                        ))
+                        .width(Length::FillPortion(3)),
+                        container(
+                            text("—")
+                                .size(typography::SIZE_SMALL)
+                                .color(color::TEXT_MUTED)
+                        )
+                        .width(Length::FillPortion(2)),
+                        container(
+                            text("—")
+                                .size(typography::SIZE_TINY)
+                                .color(color::TEXT_MUTED)
+                        )
+                        .width(Length::FillPortion(2)),
+                        container(
+                            text("—")
+                                .size(typography::SIZE_TINY)
+                                .color(color::TEXT_MUTED)
+                        )
+                        .width(Length::Fixed(50.0)),
+                        container(
+                            text("—")
+                                .size(typography::SIZE_TINY)
+                                .color(color::TEXT_MUTED)
+                        )
+                        .width(Length::Fixed(60.0)),
+                        container(
+                            text("—")
+                                .size(typography::SIZE_TINY)
+                                .color(color::TEXT_MUTED)
+                        )
+                        .width(Length::Fixed(60.0)),
+                    ]
+                    .spacing(spacing::SM)
+                    .align_y(iced::Alignment::Center),
+                )
+                .height(virt::TRACK_ROW_HEIGHT)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(bg.into()),
+                    ..Default::default()
                 })
-                .collect()
-        };
+                .into();
+            }
+            let crate::ui::cloud::LibraryEntry::Local(idx) = *entry else {
+                unreachable!()
+            };
+            let t = &state.tracks[idx];
+            let is_enrichment_selected = enrichment_selected == Some(idx);
+            let is_keyboard_selected = keyboard_selection == Some(visual_idx);
+            track_row(
+                t,
+                idx,
+                is_enrichment_selected,
+                is_keyboard_selected,
+                visual_idx,
+            )
+        })
+        .collect();
 
     scrollable(
         column![
-            Space::with_height(Length::Fixed(top)),
+            Space::new().height(Length::Fixed(top)),
             column(items).width(Length::Fill),
-            Space::with_height(Length::Fixed(bottom)),
+            Space::new().height(Length::Fixed(bottom)),
         ]
         .width(Length::Fill),
     )
+    .id(LIBRARY_SCROLL_ID)
     .height(Length::Fill)
     .width(Length::Fill)
     .on_scroll(Message::ScrollChanged)
@@ -126,7 +206,7 @@ pub fn track_table_header(state: &LoadedState) -> Element<'_, Message> {
     container(
         row![
             // Spacer for play/queue buttons
-            Space::with_width(Length::Fixed(70.0)),
+            Space::new().width(Length::Fixed(70.0)),
             // Quality column (non-sortable for now) with tooltip
             tooltip(
                 container(
@@ -139,7 +219,7 @@ pub fn track_table_header(state: &LoadedState) -> Element<'_, Message> {
                 column![
                     text("Quality Score").size(typography::SIZE_SMALL),
                     text("Metadata completeness (0-100%)").size(typography::SIZE_TINY),
-                    Space::with_height(spacing::XS),
+                    Space::new().height(spacing::XS),
                     text("★ 90%+ Excellent")
                         .size(typography::SIZE_TINY)
                         .color(color::SUCCESS),
@@ -152,7 +232,7 @@ pub fn track_table_header(state: &LoadedState) -> Element<'_, Message> {
                     text("○ <50% Needs attention")
                         .size(typography::SIZE_TINY)
                         .color(color::ERROR),
-                    Space::with_height(spacing::XS),
+                    Space::new().height(spacing::XS),
                     text("Deductions:")
                         .size(typography::SIZE_TINY)
                         .color(color::TEXT_MUTED),
@@ -197,7 +277,7 @@ pub fn track_table_header(state: &LoadedState) -> Element<'_, Message> {
         ]
         .spacing(spacing::SM),
     )
-    .padding([spacing::XS, 0])
+    .padding([spacing::XS, 0.0])
     .style(|_| container::Style {
         background: Some(iced::Background::Color(color::SURFACE)),
         border: iced::Border {
@@ -238,9 +318,9 @@ fn sortable_header<'a>(
             text(label).size(typography::SIZE_SMALL).color(text_color),
             if is_sorted {
                 container(icon_sized(arrow, typography::SIZE_TINY).color(text_color))
-                    .padding([0, spacing::XS])
+                    .padding([0.0, spacing::XS])
             } else {
-                container(Space::with_width(0))
+                container(Space::new().width(0))
             },
         ]
         .align_y(iced::Alignment::Center),
@@ -336,14 +416,14 @@ fn track_row(
 
     // Left border indicator for keyboard selection
     let selection_indicator = if is_keyboard_selected {
-        container(Space::with_width(3))
+        container(Space::new().width(3))
             .height(Length::Fixed(virt::TRACK_ROW_HEIGHT))
             .style(|_| container::Style {
                 background: Some(iced::Background::Color(color::PRIMARY)),
                 ..Default::default()
             })
     } else {
-        container(Space::with_width(3)) // Same width placeholder to keep alignment
+        container(Space::new().width(3)) // Same width placeholder to keep alignment
     };
 
     // Quality indicator
@@ -411,7 +491,7 @@ fn track_row(
                     .size(typography::SIZE_TINY)
                     .color(badge_text)
             )
-            .padding([2, spacing::XS])
+            .padding([2.0, spacing::XS])
             .style(move |_| container::Style {
                 background: Some(iced::Background::Color(badge_bg)),
                 border: iced::Border {
@@ -430,7 +510,7 @@ fn track_row(
             .style(theme::button_ghost)
             .on_press(Message::TrackDetailOpen(idx)),
         // Right padding to match left side and avoid scrollbar
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
     ]
     .spacing(spacing::SM)
     .align_y(iced::Alignment::Center);
@@ -468,16 +548,16 @@ fn quality_badge(t: &TrackWithMetadata) -> Element<'_, Message> {
             // Never checked
             ('?', color::TEXT_MUTED, "Not yet analyzed".to_string())
         }
-        Some(score) if score >= 90 => ('★', color::SUCCESS, format!("Excellent ({}%)", score)),
-        Some(score) if score >= 70 => ('●', color::TEXT_SECONDARY, format!("Good ({}%)", score)),
+        Some(score) if score >= 90 => ('★', color::SUCCESS, format!("Excellent ({score}%)")),
+        Some(score) if score >= 70 => ('●', color::TEXT_SECONDARY, format!("Good ({score}%)")),
         Some(score) if score >= 50 => {
             // Build tooltip with specific issues
             let flags = t.quality_flags();
             let issues = flags.descriptions().join(", ");
             let tip = if issues.is_empty() {
-                format!("Fair ({}%)", score)
+                format!("Fair ({score}%)")
             } else {
-                format!("Fair ({}%): {}", score, issues)
+                format!("Fair ({score}%): {issues}")
             };
             ('◐', color::WARNING, tip)
         }
@@ -486,9 +566,9 @@ fn quality_badge(t: &TrackWithMetadata) -> Element<'_, Message> {
             let flags = t.quality_flags();
             let issues = flags.descriptions().join(", ");
             let tip = if issues.is_empty() {
-                format!("Needs attention ({}%)", score)
+                format!("Needs attention ({score}%)")
             } else {
-                format!("Needs attention ({}%): {}", score, issues)
+                format!("Needs attention ({score}%): {issues}")
             };
             ('○', color::ERROR, tip)
         }
@@ -526,15 +606,15 @@ fn empty_library_state() -> Element<'static, Message> {
     container(
         column![
             icon_sized(icons::MUSIC, 48).color(color::TEXT_MUTED),
-            Space::with_height(spacing::MD),
+            Space::new().height(spacing::MD),
             text("No tracks in library")
                 .size(typography::SIZE_HEADING)
                 .color(color::TEXT_PRIMARY),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             text("Scan a folder to add your music collection")
                 .size(typography::SIZE_BODY)
                 .color(color::TEXT_MUTED),
-            Space::with_height(spacing::LG),
+            Space::new().height(spacing::LG),
             text("Use the path field above and click 'Scan' to get started")
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_MUTED),
@@ -555,17 +635,17 @@ fn empty_search_state(query: &str) -> Element<'_, Message> {
     let message = if query.is_empty() {
         "No tracks match the current filters".to_string()
     } else {
-        format!("No results for \"{}\"", query)
+        format!("No results for \"{query}\"")
     };
 
     container(
         column![
             icon_sized(icons::SEARCH, 32).color(color::TEXT_MUTED),
-            Space::with_height(spacing::MD),
+            Space::new().height(spacing::MD),
             text(message)
                 .size(typography::SIZE_BODY)
                 .color(color::TEXT_MUTED),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             text("Try a different search term or clear filters")
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_MUTED),

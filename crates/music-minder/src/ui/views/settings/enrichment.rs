@@ -14,14 +14,14 @@ use super::{section_header, setting_description, setting_label};
 pub fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
     column![
         section_header(icons::WAND, "Enrichment"),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         // fpcalc status
         setting_row(
             "Chromaprint (fpcalc)",
             "Required for audio fingerprinting",
             fpcalc_status(s),
         ),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // AcoustID API key
         setting_row_vertical(
             "AcoustID API Key",
@@ -49,7 +49,7 @@ fn setting_row<'a>(
     ]
     .align_y(Alignment::Center)
     .spacing(spacing::MD)
-    .padding([spacing::SM, 0])
+    .padding([spacing::SM, 0.0])
     .into()
 }
 
@@ -62,11 +62,11 @@ fn setting_row_vertical<'a>(
     column![
         setting_label(label),
         setting_description(description),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         control,
     ]
     .spacing(2)
-    .padding([spacing::SM, 0])
+    .padding([spacing::SM, 0.0])
     .into()
 }
 
@@ -80,7 +80,7 @@ fn fpcalc_status(s: &LoadedState) -> Element<'_, Message> {
 
     row![
         icon_sized(icon, typography::SIZE_BODY).color(color_val),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(label).size(typography::SIZE_BODY).color(color_val),
     ]
     .align_y(Alignment::Center)
@@ -99,7 +99,7 @@ fn api_key_input(s: &LoadedState) -> Element<'_, Message> {
             .size(typography::SIZE_BODY)
             .width(Length::Fill)
             .style(api_key_input_style),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         // Save button
         button(
             row![
@@ -108,7 +108,7 @@ fn api_key_input(s: &LoadedState) -> Element<'_, Message> {
                 } else {
                     color::TEXT_PRIMARY
                 }),
-                Space::with_width(spacing::XS),
+                Space::new().width(spacing::XS),
                 text(if is_saved { "Saved" } else { "Save" }).size(typography::SIZE_SMALL),
             ]
             .align_y(Alignment::Center)
@@ -120,7 +120,7 @@ fn api_key_input(s: &LoadedState) -> Element<'_, Message> {
             theme::button_primary
         })
         .on_press(Message::EnrichmentApiKeySave),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         // Status indicator
         if has_key {
             icon_sized(icons::CIRCLE_CHECK, typography::SIZE_BODY).color(color::SUCCESS)
@@ -137,7 +137,7 @@ fn api_key_input_style(_theme: &iced::Theme, status: text_input::Status) -> text
     let border_color = match status {
         text_input::Status::Active => color::BORDER,
         text_input::Status::Hovered => color::TEXT_MUTED,
-        text_input::Status::Focused => color::PRIMARY,
+        text_input::Status::Focused { .. } => color::PRIMARY,
         text_input::Status::Disabled => color::SURFACE,
     };
 

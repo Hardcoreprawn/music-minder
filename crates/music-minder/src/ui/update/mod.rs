@@ -14,7 +14,7 @@
 mod db;
 mod diagnostics;
 mod enrichment;
-mod keyboard;
+pub(super) mod keyboard;
 mod organize;
 mod player;
 mod scan;

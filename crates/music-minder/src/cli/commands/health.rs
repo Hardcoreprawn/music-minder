@@ -12,84 +12,143 @@ pub fn cmd_check(
     pool: sqlx::SqlitePool,
     path: Option<&PathBuf>,
 ) -> anyhow::Result<()> {
-    rt.block_on(async {
-        if let Some(file_path) = path {
-            // Check specific file
-            let path_str = file_path.to_string_lossy().to_string();
-            match health::get_health(&pool, &path_str).await {
-                Ok(Some(record)) => {
-                    println!("File: {}", record.path);
-                    println!("Status: {:?}", record.status);
-                    println!("Checked: {:?}", record.last_checked);
-                    if let Some(conf) = record.acoustid_confidence {
-                        println!("Confidence: {:.0}%", conf * 100.0);
-                    }
-                    if let Some(ref rec_id) = record.musicbrainz_id {
-                        println!("MusicBrainz: https://musicbrainz.org/recording/{}", rec_id);
-                    }
-                    if let Some(ref err) = record.error_message {
-                        println!("Error: {}", err);
-                    }
-                }
-                Ok(None) => {
-                    println!("No health record found for {:?}", file_path);
-                    println!("Run `enrich` with --db to track file health.");
-                }
-                Err(e) => {
-                    eprintln!("Error: {}", e);
-                    std::process::exit(1);
-                }
-            }
-        } else {
-            // Show summary
-            match health::get_summary(&pool).await {
-                Ok(summary) => {
-                    println!("File Health Summary");
-                    println!("===================");
-                    println!("Total tracked: {}", summary.total);
-                    println!("  ✓ OK:        {}", summary.ok);
-                    println!("  ? No match:  {}", summary.no_match);
-                    println!("  ✗ Errors:    {}", summary.errors);
-                    println!();
+    cmd_check_with_options(rt, pool, path, false, false)
+}
 
-                    if summary.errors > 0 {
-                        println!("Files with errors:");
-                        if let Ok(errors) =
-                            health::get_by_status(&pool, health::HealthStatus::Error).await
-                        {
-                            for record in errors.iter().take(10) {
-                                let filename = std::path::Path::new(&record.path)
-                                    .file_name()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("?");
-                                let err_msg = record.error_message.as_deref().unwrap_or("unknown");
-                                println!("  {} - {}", filename, err_msg);
-                            }
-                            if errors.len() > 10 {
-                                println!("  ... and {} more", errors.len() - 10);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Error: {}", e);
-                    std::process::exit(1);
-                }
+/// Check file health status with filtering and detailed output.
+pub fn cmd_check_with_options(
+    rt: &Runtime,
+    pool: sqlx::SqlitePool,
+    path: Option<&PathBuf>,
+    errors_only: bool,
+    verbose: bool,
+) -> anyhow::Result<()> {
+    let output = rt.block_on(check_output(&pool, path, errors_only, verbose))?;
+    print!("{output}");
+    Ok(())
+}
+
+async fn check_output(
+    pool: &sqlx::SqlitePool,
+    path: Option<&PathBuf>,
+    errors_only: bool,
+    verbose: bool,
+) -> anyhow::Result<String> {
+    use health::HealthStatus;
+    use std::fmt::Write;
+
+    let mut output = String::new();
+    if let Some(path) = path {
+        match health::get_health(pool, &path.to_string_lossy()).await? {
+            Some(record) if !errors_only || record.status == HealthStatus::Error => {
+                write_health_record(&mut output, &record, verbose);
+            }
+            Some(_) => {}
+            None => {
+                writeln!(output, "No health record found for {path:?}")?;
+                writeln!(output, "Run `enrich` with --db to track file health.")?;
             }
         }
-    });
-    Ok(())
+        return Ok(output);
+    }
+
+    if !errors_only {
+        let summary = health::get_summary(pool).await?;
+        writeln!(output, "File Health Summary\n===================")?;
+        writeln!(output, "Total tracked: {}", summary.total)?;
+        writeln!(output, "  ✓ OK:        {}", summary.ok)?;
+        writeln!(output, "  ? No match:  {}", summary.no_match)?;
+        writeln!(output, "  ✗ Errors:    {}\n", summary.errors)?;
+    }
+
+    let statuses = if verbose && !errors_only {
+        vec![
+            HealthStatus::Ok,
+            HealthStatus::NoMatch,
+            HealthStatus::LowConfidence,
+            HealthStatus::Unknown,
+            HealthStatus::Error,
+        ]
+    } else {
+        vec![HealthStatus::Error]
+    };
+    for status in statuses {
+        let records = health::get_by_status(pool, status).await?;
+        if records.is_empty() {
+            continue;
+        }
+        if status == HealthStatus::Error {
+            writeln!(output, "Files with errors:")?;
+        }
+        let limit = if verbose { records.len() } else { 10 };
+        for record in records.iter().take(limit) {
+            if verbose {
+                write_health_record(&mut output, record, true);
+            } else {
+                let filename = std::path::Path::new(&record.path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("?");
+                writeln!(
+                    output,
+                    "  {} - {}",
+                    filename,
+                    record.error_message.as_deref().unwrap_or("unknown")
+                )?;
+            }
+        }
+        if records.len() > limit {
+            writeln!(output, "  ... and {} more", records.len() - limit)?;
+        }
+    }
+    Ok(output)
+}
+
+fn write_health_record(output: &mut String, record: &health::FileHealth, verbose: bool) {
+    use std::fmt::Write;
+    writeln!(output, "File: {}", record.path).unwrap();
+    writeln!(output, "Status: {:?}", record.status).unwrap();
+    writeln!(output, "Checked: {:?}", record.last_checked).unwrap();
+    if let Some(confidence) = record.acoustid_confidence {
+        writeln!(output, "Confidence: {:.0}%", confidence * 100.0).unwrap();
+    }
+    if let Some(id) = &record.musicbrainz_id {
+        writeln!(
+            output,
+            "MusicBrainz: https://musicbrainz.org/recording/{id}"
+        )
+        .unwrap();
+    }
+    if let Some(error) = &record.error_message {
+        writeln!(output, "Error: {error}").unwrap();
+    }
+    if verbose {
+        if let Some(error_type) = &record.error_type {
+            writeln!(output, "Error type: {}", error_type.as_str()).unwrap();
+        }
+        if let Some(size) = record.file_size {
+            writeln!(output, "File size: {size} bytes").unwrap();
+        }
+        if let Some(hash) = &record.file_hash {
+            writeln!(output, "File hash: {hash}").unwrap();
+        }
+    }
 }
 
 /// Run system diagnostics
 pub fn cmd_diagnose(format: &str) -> anyhow::Result<()> {
-    let report = diagnostics::DiagnosticReport::generate();
+    cmd_diagnose_with_options(format, false)
+}
+
+/// Run system diagnostics, optionally skipping timed measurements.
+pub fn cmd_diagnose_with_options(format: &str, quick: bool) -> anyhow::Result<()> {
+    let report = diagnostics::DiagnosticReport::generate_with_options(quick);
 
     match format {
         "json" => {
             // JSON output for machine consumption
             let json = serde_json::to_string_pretty(&report)?;
-            println!("{}", json);
+            println!("{json}");
         }
         _ => {
             // Default text output for human readability
@@ -109,7 +168,7 @@ pub fn cmd_diagnose(format: &str) -> anyhow::Result<()> {
                     check.value
                 );
                 if let Some(ref rec) = check.recommendation {
-                    println!("    → {}", rec);
+                    println!("    → {rec}");
                 }
             }
 
@@ -120,6 +179,16 @@ pub fn cmd_diagnose(format: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Report audio evidence capabilities without probing another process or capturing traces.
+pub fn cmd_diagnose_resilience(format: &str, deep_windows: bool) -> anyhow::Result<()> {
+    let report = diagnostics::ResilienceReport::offline(deep_windows);
+    match format {
+        "json" => println!("{}", serde_json::to_string_pretty(&report)?),
+        _ => report.print(),
+    }
+    Ok(())
+}
+
 /// Assess metadata quality for tracks in the library
 pub fn cmd_quality(rt: &Runtime, pool: sqlx::SqlitePool, verbose: bool) -> anyhow::Result<()> {
     rt.block_on(async {
@@ -127,7 +196,7 @@ pub fn cmd_quality(rt: &Runtime, pool: sqlx::SqlitePool, verbose: bool) -> anyho
         let tracks = match db::get_tracks_needing_quality_check(&pool, 1000).await {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("Failed to get tracks: {}", e);
+                eprintln!("Failed to get tracks: {e}");
                 std::process::exit(1);
             }
         };
@@ -200,7 +269,7 @@ pub fn cmd_quality(rt: &Runtime, pool: sqlx::SqlitePool, verbose: bool) -> anyho
             println!();
         }
 
-        println!("\nAssessed {} tracks:", assessed);
+        println!("\nAssessed {assessed} tracks:");
         println!("  ★ Excellent (90+): {}", by_tier[0]);
         println!("  ● Good (70-89):    {}", by_tier[1]);
         println!("  ◐ Fair (50-69):    {}", by_tier[2]);
@@ -230,7 +299,7 @@ fn print_quality_stats(stats: &db::QualityStats) {
         if checked > 0 {
             let avg = (stats.excellent * 95 + stats.good * 80 + stats.fair * 60 + stats.poor * 25)
                 / checked;
-            println!("\nAverage quality score: ~{}%", avg);
+            println!("\nAverage quality score: ~{avg}%");
         }
     }
 }
@@ -248,20 +317,23 @@ pub fn cmd_validate(
     parallel: bool,
     format: &str,
 ) -> anyhow::Result<()> {
+    let requested_files = path
+        .map(|p| crate::cli::commands::collect_audio_files(p, true))
+        .transpose()?;
     rt.block_on(async {
         // If no specific checks requested, do all checks
         let do_all = !check_tags && !check_audio && !check_fingerprint;
 
         // Get files to validate
-        let files = if let Some(p) = path {
+        let files = if let Some(files) = requested_files {
             // Validate specific path
-            crate::cli::commands::collect_audio_files(p, true)
+            files
         } else {
             // Validate all tracked files
             match soundstore::db::get_all_tracks(&pool).await {
                 Ok(tracks) => tracks.into_iter().map(|t| PathBuf::from(t.path)).collect(),
                 Err(e) => {
-                    eprintln!("Failed to get tracked files: {}", e);
+                    eprintln!("Failed to get tracked files: {e}");
                     std::process::exit(1);
                 }
             }
@@ -314,7 +386,7 @@ pub fn cmd_validate(
                     }
                     Err(e) => {
                         result.ok = false;
-                        result.errors.push(format!("Cannot read tags: {}", e));
+                        result.errors.push(format!("Cannot read tags: {e}"));
                         return result;
                     }
                 }
@@ -325,7 +397,7 @@ pub fn cmd_validate(
                 // Try to get audio properties (duration, sample rate)
                 if let Err(e) = soundstore::metadata::read(file_path) {
                     result.ok = false;
-                    result.errors.push(format!("Cannot decode audio: {}", e));
+                    result.errors.push(format!("Cannot decode audio: {e}"));
                     return result;
                 }
             }
@@ -370,7 +442,7 @@ pub fn cmd_validate(
                     }).collect::<Vec<_>>(),
                 });
                 if let Ok(json_str) = serde_json::to_string_pretty(&json_output) {
-                    println!("{}", json_str);
+                    println!("{json_str}");
                 } else {
                     eprintln!("Failed to serialize JSON output");
                     std::process::exit(1);
@@ -379,12 +451,12 @@ pub fn cmd_validate(
             _ => {
                 // Text output
                 println!("Validation complete!\n");
-                println!("✓ {} files OK", ok_count);
+                println!("✓ {ok_count} files OK");
                 if warning_count > 0 {
-                    println!("⚠️  {} files have warnings", warning_count);
+                    println!("⚠️  {warning_count} files have warnings");
                 }
                 if error_count > 0 {
-                    println!("❌ {} files have errors", error_count);
+                    println!("❌ {error_count} files have errors");
                 }
                 println!();
 
@@ -424,4 +496,59 @@ struct ValidationResult {
     ok: bool,
     errors: Vec<String>,
     warnings: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn check_filters_errors_and_verbose_lists_all_records() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        let good = health::FileHealth::ok("healthy.mp3", 0.9, None);
+        let bad = health::FileHealth::error(
+            "broken.mp3",
+            health::ErrorType::DecodeError,
+            "invalid audio",
+        );
+        health::upsert_health(&pool, &good).await.unwrap();
+        health::upsert_health(&pool, &bad).await.unwrap();
+        let output = check_output(&pool, None, true, true).await.unwrap();
+        assert!(output.contains("broken.mp3"));
+        assert!(output.contains("Error type: decode_error"));
+        assert!(!output.contains("healthy.mp3"));
+        assert!(!output.contains("Total tracked"));
+        let output = check_output(&pool, None, false, true).await.unwrap();
+        assert!(output.contains("healthy.mp3"));
+        assert!(output.contains("Total tracked: 2"));
+        let output = check_output(&pool, Some(&PathBuf::from("healthy.mp3")), true, false)
+            .await
+            .unwrap();
+        assert!(output.is_empty());
+    }
+
+    #[tokio::test]
+    async fn check_default_limits_errors_but_verbose_does_not() {
+        let pool = crate::db::init_db("sqlite::memory:").await.unwrap();
+        for index in 0..11 {
+            health::upsert_health(
+                &pool,
+                &health::FileHealth::error(
+                    format!("broken-{index:02}.mp3"),
+                    health::ErrorType::DecodeError,
+                    "invalid audio",
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        let output = check_output(&pool, None, false, false).await.unwrap();
+        assert!(output.contains("... and 1 more"));
+        assert!(!output.contains("broken-10.mp3"));
+        let output = check_output(&pool, None, true, true).await.unwrap();
+        assert!(output.contains("broken-10.mp3"));
+        assert!(!output.contains("... and"));
+        pool.close().await;
+        assert!(check_output(&pool, None, false, false).await.is_err());
+    }
 }

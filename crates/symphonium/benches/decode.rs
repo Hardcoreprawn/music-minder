@@ -63,7 +63,7 @@ fn simd_benchmarks(c: &mut Criterion) {
         group.throughput(Throughput::Elements(frame_size as u64));
 
         // Benchmark 1: Our manual SIMD implementation (runtime detection)
-        group.bench_function(format!("manual_simd_{}frames", frame_size), |b| {
+        group.bench_function(format!("manual_simd_{frame_size}frames"), |b| {
             let mut audio_buffer = vec![0.5f32; frame_size];
             b.iter(|| {
                 let volume = black_box(0.8f32);
@@ -72,7 +72,7 @@ fn simd_benchmarks(c: &mut Criterion) {
         });
 
         // Benchmark 2: Naive implementation (baseline)
-        group.bench_function(format!("naive_scalar_{}frames", frame_size), |b| {
+        group.bench_function(format!("naive_scalar_{frame_size}frames"), |b| {
             let mut audio_buffer = vec![0.5f32; frame_size];
             b.iter(|| {
                 let volume = black_box(0.8f32);
@@ -81,7 +81,7 @@ fn simd_benchmarks(c: &mut Criterion) {
         });
 
         // Benchmark 3: Compiler-optimized (auto-vectorization)
-        group.bench_function(format!("compiler_optimized_{}frames", frame_size), |b| {
+        group.bench_function(format!("compiler_optimized_{frame_size}frames"), |b| {
             let mut audio_buffer = vec![0.5f32; frame_size];
             b.iter(|| {
                 let volume = black_box(0.8f32);

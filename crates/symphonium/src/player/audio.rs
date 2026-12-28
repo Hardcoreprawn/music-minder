@@ -26,14 +26,49 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::PlayerError;
 use super::decoder::AudioDecoder;
+use super::fidelity::{
+    FidelityError, OutputPolicy, OutputSampleFormat, PrecisionStatus, select_config,
+};
+use super::render::{BufferConfig, BufferLayout, Renderer};
 use super::resampler::Resampler;
 use super::simd;
 use super::state::{
-    AudioQuality, AudioSharedState, PlaybackStatus, PlayerCommand, PlayerEvent, PlayerState,
+    AudioQuality, AudioSharedState, BufferingState, PlaybackStatus, PlayerCommand, PlayerEvent,
+    PlayerState,
 };
 use super::visualization::SpectrumData;
 
-/// Audio output configuration.
+pub(super) fn write_full_output(output: &mut [f32], first: &[f32], second: &[f32], volume: f32) {
+    let first_len = first.len().min(output.len());
+    let second_len = output.len() - first_len;
+    output[..first_len].copy_from_slice(&first[..first_len]);
+    output[first_len..].copy_from_slice(&second[..second_len]);
+    simd::apply_volume(output, volume);
+}
+
+pub(super) fn write_full_i16_output(
+    output: &mut [i16],
+    first: &[f32],
+    second: &[f32],
+    volume: f32,
+) {
+    let first_len = first.len().min(output.len());
+    let (first_output, second_output) = output.split_at_mut(first_len);
+    let second_len = second_output.len().min(second.len());
+
+    simd::f32_to_i16_with_volume(&first[..first_len], first_output, volume);
+    simd::f32_to_i16_with_volume(
+        &second[..second_len],
+        &mut second_output[..second_len],
+        volume,
+    );
+}
+
+/// Legacy desired output settings.
+///
+/// `AudioOutput` currently uses the selected device's default format and
+/// hardware buffer, not these settings. Use [`BufferConfig`] for software
+/// capacity and startup/recovery buffering.
 #[derive(Debug, Clone)]
 pub struct AudioConfig {
     /// Desired sample rate (0 = use device default)
@@ -57,7 +92,7 @@ impl Default for AudioConfig {
 /// Audio output manager.
 pub struct AudioOutput {
     _stream: Stream,
-    _audio_thread: JoinHandle<()>,
+    _audio_thread: Option<JoinHandle<()>>,
     /// Lock-free shared state for the audio callback
     pub audio_shared: Arc<AudioSharedState>,
 }
@@ -70,6 +105,46 @@ impl AudioOutput {
         event_tx: Sender<PlayerEvent>,
         viz_tx: Sender<SpectrumData>,
     ) -> Result<Self, PlayerError> {
+        Self::with_buffer_config(state, command_rx, event_tx, viz_tx, BufferConfig::default())
+    }
+
+    /// Create output with bounded, format-aware software buffering.
+    pub fn with_buffer_config(
+        state: Arc<RwLock<PlayerState>>,
+        command_rx: Receiver<PlayerCommand>,
+        event_tx: Sender<PlayerEvent>,
+        viz_tx: Sender<SpectrumData>,
+        buffer_config: BufferConfig,
+    ) -> Result<Self, PlayerError> {
+        Self::with_output_policy(
+            state,
+            command_rx,
+            event_tx,
+            viz_tx,
+            buffer_config,
+            OutputPolicy::DeviceDefault,
+        )
+    }
+
+    /// Create an explicit source-matched or precision-preserving output session.
+    ///
+    /// Native integer output requires a fixed source format, I32 device support,
+    /// unity volume and no DSP. There is no exclusive-mode device takeover and
+    /// the OS mixer/driver/device are always unverified.
+    pub fn with_output_policy(
+        state: Arc<RwLock<PlayerState>>,
+        command_rx: Receiver<PlayerCommand>,
+        event_tx: Sender<PlayerEvent>,
+        viz_tx: Sender<SpectrumData>,
+        buffer_config: BufferConfig,
+        policy: OutputPolicy,
+    ) -> Result<Self, PlayerError> {
+        if let OutputPolicy::PreserveInteger(source) = policy {
+            source.validate()?;
+            if state.read().volume != 1.0 {
+                return Err(FidelityError::ProcessingNotAllowed.into());
+            }
+        }
         let host = cpal::default_host();
 
         // Try to find headphones first, then fall back to default
@@ -82,9 +157,20 @@ impl AudioOutput {
         simd::log_simd_capabilities();
 
         // Get supported config
-        let supported_config = device
+        let default_config = device
             .default_output_config()
             .map_err(|e| PlayerError::AudioInit(e.to_string()))?;
+        let supported_config = if policy == OutputPolicy::DeviceDefault {
+            default_config
+        } else {
+            select_config(
+                policy,
+                default_config,
+                device
+                    .supported_output_configs()
+                    .map_err(|e| PlayerError::AudioInit(e.to_string()))?,
+            )?
+        };
 
         let sample_rate = supported_config.sample_rate().0;
         let channels = supported_config.channels();
@@ -98,10 +184,7 @@ impl AudioOutput {
             buffer_size: cpal::BufferSize::Default,
         };
 
-        // Create lock-free ring buffer for audio samples
-        // Size: ~0.5 seconds of stereo audio at 48kHz = 48000 * 2 * 0.5 = 48000 samples
-        let (producer, consumer) = RingBuffer::<f32>::new(48000);
-
+        let layout = buffer_config.layout(sample_rate, channels)?;
         // Create lock-free shared state for the audio callback
         let audio_shared = AudioSharedState::new();
 
@@ -111,56 +194,66 @@ impl AudioOutput {
             audio_shared.set_volume(ui_state.volume);
             audio_shared.set_playing(ui_state.status == PlaybackStatus::Playing);
         }
+        if matches!(policy, OutputPolicy::PreserveInteger(_)) {
+            audio_shared.require_unity_volume();
+        }
 
-        // Clone state for the audio thread
-        let state_for_thread = Arc::clone(&state);
-        let audio_shared_for_thread = Arc::clone(&audio_shared);
-
-        // Start the audio/decoder thread
-        let audio_thread = thread::Builder::new()
-            .name("audio-decoder".to_string())
-            .spawn(move || {
-                audio_thread_main(
-                    state_for_thread,
-                    audio_shared_for_thread,
+        let output_format = supported_config.sample_format();
+        {
+            let mut state = state.write();
+            state.quality.output_sample_rate = sample_rate;
+            state.quality.output_channels = channels;
+            state.quality.output_format = output_format.into();
+        }
+        let (stream, audio_thread) = match output_format {
+            SampleFormat::F32 => build_and_spawn::<f32, f32>(
+                &device,
+                &config,
+                layout,
+                state,
+                Arc::clone(&audio_shared),
+                command_rx,
+                event_tx,
+                viz_tx,
+                policy,
+                output_format,
+            ),
+            SampleFormat::I16 => build_and_spawn::<f32, i16>(
+                &device,
+                &config,
+                layout,
+                state,
+                Arc::clone(&audio_shared),
+                command_rx,
+                event_tx,
+                viz_tx,
+                policy,
+                output_format,
+            ),
+            SampleFormat::I32 if matches!(policy, OutputPolicy::PreserveInteger(_)) => {
+                build_and_spawn::<i32, i32>(
+                    &device,
+                    &config,
+                    layout,
+                    state,
+                    Arc::clone(&audio_shared),
                     command_rx,
                     event_tx,
-                    producer,
                     viz_tx,
-                    sample_rate,
-                    channels,
-                );
-            })
-            .map_err(|e| PlayerError::AudioInit(e.to_string()))?;
-
-        // Clone audio shared state for the callback
-        let callback_audio_shared = Arc::clone(&audio_shared);
-
-        // Build output stream
-        let stream = match supported_config.sample_format() {
-            SampleFormat::F32 => {
-                build_stream::<f32>(&device, &config, consumer, callback_audio_shared)
-            }
-            SampleFormat::I16 => {
-                build_stream_i16(&device, &config, consumer, Arc::clone(&audio_shared))
+                    policy,
+                    output_format,
+                )
             }
             format => {
                 return Err(PlayerError::AudioInit(format!(
-                    "Unsupported sample format: {:?}",
-                    format
+                    "Unsupported sample format: {format:?}"
                 )));
             }
-        }
-        .map_err(|e| PlayerError::AudioInit(e.to_string()))?;
-
-        // Start playback
-        stream
-            .play()
-            .map_err(|e| PlayerError::AudioInit(e.to_string()))?;
+        }?;
 
         Ok(Self {
             _stream: stream,
-            _audio_thread: audio_thread,
+            _audio_thread: Some(audio_thread),
             audio_shared,
         })
     }
@@ -207,294 +300,207 @@ impl AudioOutput {
     }
 }
 
-/// Build output stream for f32 format.
+impl Drop for AudioOutput {
+    fn drop(&mut self) {
+        self.audio_shared.cancel();
+        if let Some(thread) = self._audio_thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Build a typed output stream without a callback staging allocation.
 ///
 /// # Real-time Safety
 /// This callback uses only:
 /// - Atomic operations for state (no locks)
 /// - Lock-free ring buffer for samples (no allocations)
-fn build_stream<T>(
+fn build_stream<S: Copy + Send + 'static, O: super::render::OutputSample<S> + cpal::SizedSample>(
     device: &Device,
     config: &StreamConfig,
-    mut consumer: Consumer<f32>,
+    mut consumer: Consumer<S>,
     audio_shared: Arc<AudioSharedState>,
-) -> Result<Stream, cpal::BuildStreamError>
-where
-    T: cpal::SizedSample + cpal::FromSample<f32>,
-{
-    let buffer_capacity = consumer.buffer().capacity();
-
-    // Track first callback to log actual buffer size from CPAL/WASAPI
-    // Buffer size varies: wired audio ~480-960 samples, Bluetooth ~2000-4000 samples
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static FIRST_CALLBACK: AtomicBool = AtomicBool::new(true);
+    layout: BufferLayout,
+) -> Result<Stream, cpal::BuildStreamError> {
+    let mut renderer = Renderer::new(layout);
+    let error_shared = Arc::clone(&audio_shared);
 
     device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            // Log actual buffer size (varies by device: Bluetooth has larger buffers)
-            if FIRST_CALLBACK.swap(false, Ordering::Relaxed) {
-                tracing::info!(
-                    "Audio callback buffer size: {} samples ({:.1}ms @ 48kHz)",
-                    data.len(),
-                    data.len() as f64 / 48000.0 * 1000.0
-                );
-            }
-
-            let start = std::time::Instant::now();
-
-            // ✅ SAFE: Atomic reads - no locks in the audio callback
-            let volume = audio_shared.volume();
-            let is_playing = audio_shared.is_playing();
-            let is_flushing = audio_shared.is_flushing();
-
-            // When flushing, drain the buffer but output silence
-            // This clears stale audio when loading a new track
-            if is_flushing {
-                // Drain all available samples from the buffer
-                while consumer.pop().is_ok() {}
-                // Output silence
-                for sample in data.iter_mut() {
-                    *sample = T::from_sample(0.0f32);
-                }
-                return;
-            }
-
-            if !is_playing {
-                // Output silence when paused
-                for sample in data.iter_mut() {
-                    *sample = T::from_sample(0.0f32);
-                }
-                return;
-            }
-
-            let mut samples_read = 0u32;
-            let buffer_len = data.len();
-
-            // ✅ SIMD OPTIMIZATION: Batch read + vectorized volume scaling
-            // First, try to read all samples we need at once
-            let chunk = consumer.read_chunk(buffer_len);
-            match chunk {
-                Ok(chunk) => {
-                    let (first, second) = chunk.as_slices();
-                    let total_available = first.len() + second.len();
-
-                    if total_available >= buffer_len {
-                        // We have enough samples - use batch processing
-                        // Copy and apply volume using SIMD
-                        let mut temp_buffer: Vec<f32> = Vec::with_capacity(buffer_len);
-                        temp_buffer.extend_from_slice(&first[..first.len().min(buffer_len)]);
-                        if temp_buffer.len() < buffer_len {
-                            let remaining = buffer_len - temp_buffer.len();
-                            temp_buffer.extend_from_slice(&second[..remaining.min(second.len())]);
-                        }
-
-                        // Apply volume with SIMD (in-place)
-                        simd::apply_volume(&mut temp_buffer, volume);
-
-                        // Copy to output with sample type conversion
-                        for (out, &s) in data.iter_mut().zip(temp_buffer.iter()) {
-                            *out = T::from_sample(s);
-                        }
-
-                        samples_read = temp_buffer.len() as u32;
-                        // Commit the read
-                        chunk.commit(samples_read as usize);
-                    } else {
-                        // Not enough samples - partial fill + underrun
-                        chunk.commit(0); // Don't consume anything
-                        // Fall back to sample-by-sample for partial buffer
-                        for sample in data.iter_mut() {
-                            match consumer.pop() {
-                                Ok(s) => {
-                                    *sample = T::from_sample(s * volume);
-                                    samples_read += 1;
-                                }
-                                Err(_) => {
-                                    audio_shared.increment_underruns();
-                                    *sample = T::from_sample(0.0f32);
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(_) => {
-                    // Ring buffer empty - output silence
-                    for sample in data.iter_mut() {
-                        audio_shared.increment_underruns();
-                        *sample = T::from_sample(0.0f32);
-                    }
-                }
-            }
-
-            // Update performance metrics (still lock-free)
-            let elapsed_us = start.elapsed().as_micros() as u32;
-            audio_shared.record_callback(samples_read, elapsed_us);
-
-            // Update buffer fill level
-            let slots_available = consumer.slots();
-            let fill_percent = ((buffer_capacity - slots_available) * 100 / buffer_capacity) as u32;
-            audio_shared.set_buffer_fill(fill_percent);
+        move |data: &mut [O], _: &cpal::OutputCallbackInfo| {
+            renderer.render(data, &mut consumer, &audio_shared);
         },
-        |err| {
-            tracing::error!("Audio stream error: {}", err);
+        move |_err| {
+            error_shared.mark_device_lost();
         },
         None,
     )
 }
 
-/// Build output stream for i16 format.
-///
-/// # Real-time Safety
-/// This callback uses only:
-/// - Atomic operations for state (no locks)
-/// - Lock-free ring buffer for samples (no allocations)
-fn build_stream_i16(
+/// Start the typed stream before spawning its decoder, so failures cannot leak
+/// a decoder thread. The callback starts idle and cancellation remains bounded.
+#[allow(clippy::too_many_arguments)]
+fn build_and_spawn<S: PipelineSample, O: super::render::OutputSample<S> + cpal::SizedSample>(
     device: &Device,
     config: &StreamConfig,
-    mut consumer: Consumer<f32>,
-    audio_shared: Arc<AudioSharedState>,
-) -> Result<Stream, cpal::BuildStreamError> {
-    let buffer_capacity = consumer.buffer().capacity();
+    layout: BufferLayout,
+    state: Arc<RwLock<PlayerState>>,
+    shared: Arc<AudioSharedState>,
+    command_rx: Receiver<PlayerCommand>,
+    event_tx: Sender<PlayerEvent>,
+    viz_tx: Sender<SpectrumData>,
+    policy: OutputPolicy,
+    output_format: SampleFormat,
+) -> Result<(Stream, JoinHandle<()>), PlayerError> {
+    let (producer, consumer) = RingBuffer::<S>::new(layout.capacity);
+    let stream = build_stream::<S, O>(device, config, consumer, Arc::clone(&shared), layout)
+        .map_err(|e| PlayerError::AudioInit(e.to_string()))?;
+    stream
+        .play()
+        .map_err(|e| PlayerError::AudioInit(e.to_string()))?;
+    let output = (
+        config.sample_rate.0,
+        config.channels,
+        output_format.into(),
+        policy,
+    );
+    let thread = thread::Builder::new()
+        .name("audio-decoder".into())
+        .spawn(move || {
+            audio_thread_main(
+                state, shared, command_rx, event_tx, producer, viz_tx, output,
+            );
+        })
+        .map_err(|e| PlayerError::AudioInit(e.to_string()))?;
+    Ok((stream, thread))
+}
 
-    device.build_output_stream(
-        config,
-        move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
-            let start = std::time::Instant::now();
+trait PipelineSample: Copy + Default + Send + 'static {
+    const INTEGER: bool;
+    fn decode(
+        decoder: &mut AudioDecoder,
+        samples: &mut Vec<Self>,
+    ) -> Result<Option<super::decoder::DecodedFrame>, PlayerError>;
+    fn process(
+        samples: Vec<Self>,
+        resampler: &mut Option<Resampler>,
+        source: u16,
+        output: u16,
+    ) -> Vec<Self>;
+    fn flush(resampler: &mut Option<Resampler>, source: u16, output: u16) -> Vec<Self>;
+    fn visualization(self) -> f32;
+}
 
-            // ✅ SAFE: Atomic reads - no locks in the audio callback
-            let volume = audio_shared.volume();
-            let is_playing = audio_shared.is_playing();
-            let is_flushing = audio_shared.is_flushing();
+impl PipelineSample for f32 {
+    const INTEGER: bool = false;
+    fn decode(
+        decoder: &mut AudioDecoder,
+        samples: &mut Vec<Self>,
+    ) -> Result<Option<super::decoder::DecodedFrame>, PlayerError> {
+        decoder.decode_next(|s| samples.extend_from_slice(s))
+    }
+    fn process(
+        samples: Vec<Self>,
+        resampler: &mut Option<Resampler>,
+        source: u16,
+        output: u16,
+    ) -> Vec<Self> {
+        let samples = if let Some(r) = resampler {
+            r.process(&samples)
+        } else {
+            samples
+        };
+        map_channels(samples, source, output)
+    }
+    fn flush(resampler: &mut Option<Resampler>, source: u16, output: u16) -> Vec<Self> {
+        map_channels(
+            resampler.as_mut().map_or_else(Vec::new, Resampler::flush),
+            source,
+            output,
+        )
+    }
+    fn visualization(self) -> f32 {
+        self
+    }
+}
 
-            // When flushing, drain the buffer but output silence
-            // This clears stale audio when loading a new track
-            if is_flushing {
-                while consumer.pop().is_ok() {}
-                for sample in data.iter_mut() {
-                    *sample = 0;
-                }
-                return;
-            }
-
-            if !is_playing {
-                for sample in data.iter_mut() {
-                    *sample = 0;
-                }
-                return;
-            }
-
-            let mut samples_read = 0u32;
-            let buffer_len = data.len();
-
-            // ✅ SIMD OPTIMIZATION: Batch read + vectorized f32→i16 conversion
-            let chunk = consumer.read_chunk(buffer_len);
-            match chunk {
-                Ok(chunk) => {
-                    let (first, second) = chunk.as_slices();
-                    let total_available = first.len() + second.len();
-
-                    if total_available >= buffer_len {
-                        // We have enough samples - use batch SIMD processing
-                        let mut temp_buffer: Vec<f32> = Vec::with_capacity(buffer_len);
-                        temp_buffer.extend_from_slice(&first[..first.len().min(buffer_len)]);
-                        if temp_buffer.len() < buffer_len {
-                            let remaining = buffer_len - temp_buffer.len();
-                            temp_buffer.extend_from_slice(&second[..remaining.min(second.len())]);
-                        }
-
-                        // Convert f32→i16 with volume using SIMD (combined operation)
-                        simd::f32_to_i16_with_volume(&temp_buffer, data, volume);
-
-                        samples_read = temp_buffer.len() as u32;
-                        chunk.commit(samples_read as usize);
-                    } else {
-                        // Not enough samples - partial fill
-                        chunk.commit(0);
-                        for sample in data.iter_mut() {
-                            match consumer.pop() {
-                                Ok(s) => {
-                                    *sample = (s * volume * 32767.0) as i16;
-                                    samples_read += 1;
-                                }
-                                Err(_) => {
-                                    audio_shared.increment_underruns();
-                                    *sample = 0;
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(_) => {
-                    // Ring buffer empty - output silence
-                    for sample in data.iter_mut() {
-                        audio_shared.increment_underruns();
-                        *sample = 0;
-                    }
-                }
-            }
-
-            // Update performance metrics
-            let elapsed_us = start.elapsed().as_micros() as u32;
-            audio_shared.record_callback(samples_read, elapsed_us);
-
-            // Update buffer fill level
-            let slots_available = consumer.slots();
-            let fill_percent = ((buffer_capacity - slots_available) * 100 / buffer_capacity) as u32;
-            audio_shared.set_buffer_fill(fill_percent);
-        },
-        |err| {
-            tracing::error!("Audio stream error: {}", err);
-        },
-        None,
-    )
+impl PipelineSample for i32 {
+    const INTEGER: bool = true;
+    fn decode(
+        decoder: &mut AudioDecoder,
+        samples: &mut Vec<Self>,
+    ) -> Result<Option<super::decoder::DecodedFrame>, PlayerError> {
+        decoder.decode_next_i32(|s| samples.extend_from_slice(s))
+    }
+    fn process(
+        samples: Vec<Self>,
+        _resampler: &mut Option<Resampler>,
+        _source: u16,
+        _output: u16,
+    ) -> Vec<Self> {
+        samples
+    }
+    fn flush(_resampler: &mut Option<Resampler>, _source: u16, _output: u16) -> Vec<Self> {
+        Vec::new()
+    }
+    fn visualization(self) -> f32 {
+        (self as f64 / 2_147_483_648.0) as f32
+    }
 }
 
 /// Audio thread context - encapsulates mutable state
-struct AudioThreadContext {
+struct AudioThreadContext<S = f32> {
     decoder: Option<AudioDecoder>,
     resampler: Option<Resampler>,
     visualizer: super::visualization::Visualizer,
     pending_path: Option<PathBuf>,
+    pending_source: Option<(super::RemoteSource, u64)>,
+    active_source_request_id: Option<u64>,
     /// Event sender to notify UI of state changes
     event_tx: Sender<PlayerEvent>,
     /// Output device sample rate
     output_sample_rate: u32,
     /// Output device channels
     output_channels: u16,
-    /// Samples per position update (updates position every ~50ms)
-    samples_per_position_update: usize,
-    /// Sample counter for position updates
-    sample_counter: usize,
+    pending_samples: Vec<S>,
+    pending_offset: usize,
+    source_finished: bool,
+    position_after_flush: Option<Duration>,
+    output_format: OutputSampleFormat,
+    policy: OutputPolicy,
 }
 
-impl AudioThreadContext {
+impl<S: PipelineSample> AudioThreadContext<S> {
     fn new(output_sample_rate: u32, output_channels: u16, event_tx: Sender<PlayerEvent>) -> Self {
-        // Update position every ~50ms based on OUTPUT sample rate
-        let samples_per_position_update =
-            (output_sample_rate as usize * output_channels as usize) / 20;
         Self {
             decoder: None,
             resampler: None,
             visualizer: super::visualization::Visualizer::new(2048),
             pending_path: None,
+            pending_source: None,
+            active_source_request_id: None,
             event_tx,
             output_sample_rate,
             output_channels,
-            samples_per_position_update,
-            sample_counter: 0,
+            pending_samples: Vec::new(),
+            pending_offset: 0,
+            source_finished: false,
+            position_after_flush: None,
+            output_format: OutputSampleFormat::Unknown,
+            policy: OutputPolicy::DeviceDefault,
         }
     }
 
-    /// Clear the ring buffer by writing silence.
-    ///
-    /// This prevents stale audio from playing when loading a new track.
-    /// We write silence rather than just discarding because the consumer
-    /// (audio callback) may still be reading.
     /// Send an event to the UI. Ignores send failures (UI may have disconnected).
     fn emit(&self, event: PlayerEvent) {
         // Log the event being emitted with full context
         match &event {
+            PlayerEvent::SourceLoaded { .. } => {
+                tracing::debug!(target: "player::events", "Remote source loaded");
+            }
+            PlayerEvent::SourceError { error, .. } => {
+                tracing::warn!(target: "player::events", error = %error, "Remote source failed");
+            }
             PlayerEvent::StatusChanged(status) => {
                 tracing::debug!(
                     target: "player::events",
@@ -519,6 +525,13 @@ impl AudioThreadContext {
             }
             PlayerEvent::PlaybackFinished => {
                 tracing::debug!(target: "player::events", "Emitting PlaybackFinished event");
+            }
+            PlayerEvent::SourcePlaybackFinished { request_id } => {
+                tracing::debug!(
+                    target: "player::events",
+                    request_id,
+                    "Remote playback finished"
+                );
             }
             PlayerEvent::Error(err) => {
                 tracing::warn!(target: "player::events", error = %err, "Emitting Error event");
@@ -549,7 +562,7 @@ impl AudioThreadContext {
         cmd: PlayerCommand,
         state: &RwLock<PlayerState>,
         audio_shared: &AudioSharedState,
-        producer: &mut Producer<f32>,
+        producer: &mut Producer<S>,
     ) -> bool {
         tracing::debug!(
             target: "player::commands",
@@ -568,6 +581,11 @@ impl AudioThreadContext {
                     "Queuing track for load"
                 );
                 self.pending_path = Some(path);
+                self.pending_source = None;
+            }
+            PlayerCommand::LoadSource { source, request_id } => {
+                self.pending_path = None;
+                self.pending_source = Some((source, request_id));
             }
             PlayerCommand::Play => {
                 self.start_or_resume(state, audio_shared, producer);
@@ -584,6 +602,10 @@ impl AudioThreadContext {
                 audio_shared.set_playing(false);
                 self.decoder = None;
                 self.resampler = None;
+                self.pending_path = None;
+                self.pending_source = None;
+                self.active_source_request_id = None;
+                self.discard_queued(audio_shared, Duration::ZERO);
                 self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
             }
             PlayerCommand::Seek(pos) => {
@@ -593,35 +615,63 @@ impl AudioThreadContext {
                     "Processing Seek command"
                 );
                 if let Some(ref mut dec) = self.decoder {
-                    // Flush the ring buffer before seeking
-                    // This prevents hearing stale audio after seek
-                    // Note: We reset the sample counter and position to signal discontinuity
-                    let _slots = producer.slots();
-
-                    // Calculate new position immediately so UI updates instantly
                     let duration = dec.duration();
-                    let new_pos = duration.mul_f32(pos);
+                    let pos = if pos.is_finite() {
+                        pos.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let new_pos = duration.mul_f64(f64::from(pos));
                     tracing::debug!(
                         target: "player::commands",
                         new_pos_ms = new_pos.as_millis(),
                         duration_ms = duration.as_millis(),
                         "Seek calculated position"
                     );
-                    audio_shared.set_position(new_pos);
-
-                    self.sample_counter = 0;
-
-                    // Reset resampler state to avoid artifacts
+                    let result = dec.seek(pos);
+                    self.discard_queued(audio_shared, new_pos);
                     if let Some(ref mut resampler) = self.resampler {
                         resampler.reset();
                     }
-
-                    if let Err(e) = dec.seek(pos) {
+                    if let Err(e) = result {
                         tracing::warn!(target: "player::commands", error = %e, "Seek failed");
-                        self.emit(PlayerEvent::Error(format!("Seek failed: {}", e)));
+                        // A failed seek may leave decoder internals unusable.
+                        audio_shared.set_playing(false);
+                        state.write().status = PlaybackStatus::Stopped;
+                        self.decoder = None;
+                        self.resampler = None;
+                        self.emit_source_or_player_error(format!("Seek failed: {e}"));
+                        self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
                     }
                 } else {
                     tracing::warn!(target: "player::commands", "Seek ignored - no decoder");
+                }
+            }
+            PlayerCommand::SeekSource {
+                source,
+                request_id,
+                position,
+                paused,
+            } => {
+                self.pending_path = None;
+                self.pending_source = None;
+                self.load_and_play(
+                    None,
+                    Some((source, request_id)),
+                    state,
+                    audio_shared,
+                    producer,
+                );
+                if self.decoder.is_some() {
+                    self.handle_command(
+                        PlayerCommand::Seek(position),
+                        state,
+                        audio_shared,
+                        producer,
+                    );
+                    if paused && self.decoder.is_some() {
+                        self.handle_command(PlayerCommand::Pause, state, audio_shared, producer);
+                    }
                 }
             }
             PlayerCommand::Shutdown => {
@@ -632,11 +682,36 @@ impl AudioThreadContext {
         true
     }
 
+    fn discard_queued(&mut self, shared: &AudioSharedState, position: Duration) {
+        // Only the producer requests flushes. It stops enqueueing until the
+        // callback acknowledges, even when paused or a device callback is late.
+        shared.start_flush();
+        shared.set_producer_finished(false);
+        self.pending_samples.clear();
+        self.pending_offset = 0;
+        self.source_finished = false;
+        self.position_after_flush = Some(position);
+    }
+
+    fn finish_flush(&mut self, shared: &AudioSharedState, state: &RwLock<PlayerState>) -> bool {
+        if shared.is_flushing() {
+            if !shared.flush_complete() {
+                return false;
+            }
+            if let Some(position) = self.position_after_flush.take() {
+                shared.set_position(position);
+                state.write().position = position;
+            }
+            shared.stop_flush();
+        }
+        true
+    }
+
     fn start_or_resume(
         &mut self,
         state: &RwLock<PlayerState>,
         audio_shared: &AudioSharedState,
-        producer: &mut Producer<f32>,
+        producer: &mut Producer<S>,
     ) {
         tracing::debug!(
             target: "player::commands",
@@ -645,6 +720,10 @@ impl AudioThreadContext {
             "start_or_resume called"
         );
 
+        if let Some(source) = self.pending_source.take() {
+            self.load_and_play(None, Some(source), state, audio_shared, producer);
+            return;
+        }
         match self.pending_path.take() {
             Some(path) => {
                 tracing::debug!(
@@ -652,7 +731,7 @@ impl AudioThreadContext {
                     path = ?path.file_name(),
                     "Loading new track"
                 );
-                self.load_and_play(path, state, audio_shared, producer);
+                self.load_and_play(Some(path), None, state, audio_shared, producer);
             }
             None => {
                 // Only resume if we have a decoder (track loaded)
@@ -675,19 +754,65 @@ impl AudioThreadContext {
 
     fn load_and_play(
         &mut self,
-        path: PathBuf,
+        path: Option<PathBuf>,
+        source: Option<(super::RemoteSource, u64)>,
         state: &RwLock<PlayerState>,
         audio_shared: &AudioSharedState,
-        _producer: &mut Producer<f32>,
+        producer: &mut Producer<S>,
     ) {
         // Start flushing - audio callback will drain buffer and output silence
         // This prevents hearing stale audio from the previous track
-        audio_shared.start_flush();
+        self.discard_queued(audio_shared, Duration::ZERO);
+        self.decoder = None;
+        self.resampler = None;
+        self.active_source_request_id = None;
 
-        match AudioDecoder::open(&path) {
+        let decoder = if let Some((source, _)) = &source {
+            source
+                .factory
+                .open()
+                .and_then(|reader| AudioDecoder::open_source(reader, source.extension.as_deref()))
+        } else if let Some(path) = &path {
+            AudioDecoder::open(path)
+        } else {
+            Err(super::PlayerError::SourceRead("Missing source".into()))
+        };
+        if source
+            .as_ref()
+            .is_some_and(|(source, _)| source.factory.is_cancelled())
+        {
+            return;
+        }
+        match decoder {
             Ok(mut dec) => {
+                if let OutputPolicy::PreserveInteger(policy_source) = self.policy
+                    && (!policy_source.matches(&dec) || !S::INTEGER || audio_shared.volume() != 1.0)
+                {
+                    state.write().status = PlaybackStatus::Stopped;
+                    audio_shared.set_playing(false);
+                    self.emit_load_error(
+                        source.as_ref().map(|(_, request_id)| *request_id),
+                        FidelityError::SourceMismatch.to_string(),
+                    );
+                    self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
+                    return;
+                }
                 let source_rate = dec.sample_rate();
                 let source_channels = dec.channels();
+                if source_channels == 0
+                    || source_rate == 0
+                    || (source_channels != self.output_channels
+                        && !matches!((source_channels, self.output_channels), (1, 2) | (2, 1)))
+                {
+                    state.write().status = PlaybackStatus::Stopped;
+                    audio_shared.set_playing(false);
+                    self.emit_load_error(
+                        source.as_ref().map(|(_, request_id)| *request_id),
+                        "Unsupported source/output channel mapping".into(),
+                    );
+                    self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
+                    return;
+                }
                 let duration = dec.duration();
                 let bits_per_sample = dec.format_info.bit_depth;
 
@@ -709,23 +834,53 @@ impl AudioThreadContext {
 
                 // Build quality info before we move decoder parts
                 let quality = AudioQuality {
+                    source_format: dec.format_info.sample_format,
+                    output_format: self.output_format,
+                    source_channels,
+                    output_channels: self.output_channels,
+                    resampling: source_rate != self.output_sample_rate,
+                    channel_mapping: source_channels != self.output_channels,
+                    volume_processing: audio_shared.volume() != 1.0,
+                    precision: if S::INTEGER {
+                        PrecisionStatus::ExactInteger
+                    } else if source_rate != self.output_sample_rate
+                        || source_channels != self.output_channels
+                        || audio_shared.volume() != 1.0
+                    {
+                        PrecisionStatus::Processed
+                    } else if bits_per_sample == 0
+                        || (dec.format_info.sample_format == super::SourceSampleFormat::Integer
+                            && bits_per_sample > 24)
+                        || (dec.format_info.sample_format == super::SourceSampleFormat::Float
+                            && bits_per_sample > 32)
+                        || (self.output_format == OutputSampleFormat::I16
+                            && (bits_per_sample > 16
+                                || dec.format_info.sample_format
+                                    != super::SourceSampleFormat::Integer))
+                    {
+                        PrecisionStatus::PrecisionLimited
+                    } else {
+                        PrecisionStatus::Float32
+                    },
                     format: dec.format_info.codec.clone(),
                     is_lossless: dec.format_info.is_lossless,
                     bit_depth: bits_per_sample,
                     source_sample_rate: source_rate,
                     output_sample_rate: self.output_sample_rate,
-                    is_bit_perfect: dec.format_info.is_lossless
-                        && source_rate == self.output_sample_rate,
-                    latency_ms: 0.0,    // Updated dynamically
-                    buffer_size: 48000, // Ring buffer size
-                    buffer_fill: 0.0,   // Updated dynamically
+                    // Float conversion, volume, device format and OS mixing
+                    // prevent claiming verified end-to-end bit perfection.
+                    is_bit_perfect: false,
+                    latency_ms: 0.0, // Updated dynamically
+                    buffer_size: producer.buffer().capacity(),
+                    buffer_fill: 0.0, // Updated dynamically
                 };
 
                 // Update shared state
                 {
                     let mut s = state.write();
                     s.status = PlaybackStatus::Playing;
-                    s.current_track = Some(path.clone());
+                    s.current_track = path.clone();
+                    s.current_source = source.as_ref().map(|(source, _)| source.identity.clone());
                     s.duration = duration;
                     s.position = Duration::ZERO;
                     s.sample_rate = source_rate;
@@ -744,30 +899,43 @@ impl AudioThreadContext {
 
                 // Sync atomic state
                 audio_shared.set_playing(true);
-                audio_shared.stop_flush(); // Resume normal playback - buffer is now drained
-                audio_shared.set_position(Duration::ZERO);
-                self.sample_counter = 0;
                 self.decoder = Some(dec);
-                self.resampler = Some(resampler);
+                self.resampler = if S::INTEGER { None } else { Some(resampler) };
+                self.active_source_request_id = source.as_ref().map(|(_, request_id)| *request_id);
 
                 // Emit events: track loaded and status changed
-                self.emit(PlayerEvent::TrackLoaded {
-                    path,
-                    duration,
-                    sample_rate: source_rate,
-                    channels: source_channels,
-                    bits_per_sample,
-                    quality,
-                    file_metadata,
-                });
+                if let Some(path) = path {
+                    self.emit(PlayerEvent::TrackLoaded {
+                        path,
+                        duration,
+                        sample_rate: source_rate,
+                        channels: source_channels,
+                        bits_per_sample,
+                        quality,
+                        file_metadata,
+                    });
+                } else if let Some((source, request_id)) = source {
+                    self.emit(PlayerEvent::SourceLoaded {
+                        identity: source.identity,
+                        request_id,
+                        duration,
+                        sample_rate: source_rate,
+                        channels: source_channels,
+                        bits_per_sample,
+                        quality,
+                        metadata: file_metadata,
+                    });
+                }
                 self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Playing));
             }
             Err(e) => {
                 tracing::error!("Failed to open file: {}", e);
                 state.write().status = PlaybackStatus::Stopped;
                 audio_shared.set_playing(false);
-                audio_shared.stop_flush(); // Don't leave in flushing state on error
-                self.emit(PlayerEvent::Error(format!("Failed to open file: {}", e)));
+                self.emit_load_error(
+                    source.as_ref().map(|(_, request_id)| *request_id),
+                    format!("Failed to open file: {e}"),
+                );
                 self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
             }
         }
@@ -776,81 +944,84 @@ impl AudioThreadContext {
     /// Decode next chunk and send to outputs. Returns false if playback ended.
     fn decode_and_send(
         &mut self,
-        producer: &mut Producer<f32>,
+        producer: &mut Producer<S>,
         viz_tx: &Sender<SpectrumData>,
         state: &RwLock<PlayerState>,
         audio_shared: &AudioSharedState,
     ) -> bool {
+        if !self.finish_flush(audio_shared, state) {
+            return true;
+        }
+        if self.pending_offset < self.pending_samples.len() {
+            self.pump_pending(producer);
+            return true;
+        }
+        if self.source_finished {
+            audio_shared.set_producer_finished(true);
+            if audio_shared.buffering_state() == BufferingState::Drained {
+                state.write().status = PlaybackStatus::Stopped;
+                audio_shared.set_playing(false);
+                self.decoder = None;
+                self.resampler = None;
+                if let Some(request_id) = self.active_source_request_id {
+                    self.emit(PlayerEvent::SourcePlaybackFinished { request_id });
+                } else {
+                    self.emit(PlayerEvent::PlaybackFinished);
+                }
+                self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
+            }
+            return true;
+        }
         let Some(ref mut dec) = self.decoder else {
             return true;
         };
 
         // Check if ring buffer has space
         let available = producer.slots();
-        if available < 1024 {
-            // Buffer is nearly full, wait a bit
-            thread::sleep(Duration::from_millis(5));
+        if available < self.output_channels as usize {
             return true;
         }
 
         let mut samples = Vec::with_capacity(4096);
 
-        match dec.decode_next(|s| samples.extend_from_slice(s)) {
-            Ok(Some(frame)) => {
+        match S::decode(dec, &mut samples) {
+            Ok(Some(_frame)) => {
                 // Resample if needed
-                let output_samples = if let Some(ref mut resampler) = self.resampler {
-                    resampler.process(&samples)
-                } else {
-                    samples.clone()
-                };
+                let source_channels = dec.channels();
+                self.pending_samples = S::process(
+                    samples,
+                    &mut self.resampler,
+                    source_channels,
+                    self.output_channels,
+                );
+                self.pending_offset = 0;
 
                 // Extract left channel for visualization (from resampled output)
                 let output_channels = self.output_channels as usize;
-                let left: Vec<f32> = output_samples
+                let left: Vec<f32> = self
+                    .pending_samples
                     .iter()
                     .step_by(output_channels)
-                    .copied()
+                    .map(|sample| sample.visualization())
                     .collect();
                 if let Some(spectrum) = self.visualizer.process(&left) {
                     let _ = viz_tx.try_send(spectrum);
                 }
 
-                // Push resampled samples to ring buffer
-                for &sample in &output_samples {
-                    // If buffer is full, wait and retry
-                    while producer.push(sample).is_err() {
-                        thread::sleep(Duration::from_micros(100));
-                    }
-                }
-
-                // Update position periodically (not every sample)
-                // Use output samples count since that's what's actually being played
-                self.sample_counter += output_samples.len();
-                if self.sample_counter >= self.samples_per_position_update {
-                    audio_shared.set_position(frame.timestamp);
-                    self.sample_counter = 0;
-                }
+                self.pump_pending(producer);
 
                 true
             }
             Ok(None) => {
                 // Flush resampler at end of stream
-                if let Some(ref mut resampler) = self.resampler {
-                    let flushed = resampler.flush();
-                    for &sample in &flushed {
-                        while producer.push(sample).is_err() {
-                            thread::sleep(Duration::from_micros(100));
-                        }
-                    }
+                self.pending_samples =
+                    S::flush(&mut self.resampler, dec.channels(), self.output_channels);
+                self.pending_offset = 0;
+                self.source_finished = true;
+                self.pump_pending(producer);
+                if self.pending_offset == self.pending_samples.len() {
+                    audio_shared.set_producer_finished(true);
                 }
-
-                tracing::info!("Playback finished");
-                state.write().status = PlaybackStatus::Stopped;
-                audio_shared.set_playing(false);
-                self.decoder = None;
-                self.resampler = None;
-                self.emit(PlayerEvent::PlaybackFinished);
-                self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
                 true
             }
             Err(e) => {
@@ -859,39 +1030,95 @@ impl AudioThreadContext {
                 audio_shared.set_playing(false);
                 self.decoder = None;
                 self.resampler = None;
-                self.emit(PlayerEvent::Error(format!("Decode error: {}", e)));
+                self.discard_queued(audio_shared, audio_shared.position());
+                self.emit_source_or_player_error(format!("Decode error: {e}"));
                 self.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
                 true
             }
         }
     }
+
+    fn pump_pending(&mut self, producer: &mut Producer<S>) {
+        let channels = self.output_channels as usize;
+        let count = producer
+            .slots()
+            .min(self.pending_samples.len() - self.pending_offset)
+            / channels
+            * channels;
+        // One bounded write per iteration, never wait on the consumer. Pending
+        // decoded audio survives pause and is discarded only by discontinuities.
+        if let Ok(mut chunk) = producer.write_chunk(count) {
+            let (first, second) = chunk.as_mut_slices();
+            let samples = &self.pending_samples[self.pending_offset..self.pending_offset + count];
+            let first_len = first.len();
+            first.copy_from_slice(&samples[..first_len]);
+            second.copy_from_slice(&samples[first_len..]);
+            chunk.commit_all();
+            self.pending_offset += count;
+        }
+    }
+
+    fn emit_load_error(&self, request_id: Option<u64>, error: String) {
+        if let Some(request_id) = request_id {
+            self.emit(PlayerEvent::SourceError { request_id, error });
+        } else {
+            self.emit(PlayerEvent::Error(error));
+        }
+    }
+
+    fn emit_source_or_player_error(&self, error: String) {
+        self.emit_load_error(self.active_source_request_id, error);
+    }
+}
+
+fn map_channels(samples: Vec<f32>, source: u16, output: u16) -> Vec<f32> {
+    match (source, output) {
+        (1, 2) => samples
+            .into_iter()
+            .flat_map(|sample| [sample, sample])
+            .collect(),
+        (2, 1) => samples
+            .chunks_exact(2)
+            .map(|frame| (frame[0] + frame[1]) * 0.5)
+            .collect(),
+        _ => samples,
+    }
 }
 
 /// Main loop for the audio/decoder thread.
 #[allow(clippy::too_many_arguments)]
-fn audio_thread_main(
+fn audio_thread_main<S: PipelineSample>(
     state: Arc<RwLock<PlayerState>>,
     audio_shared: Arc<AudioSharedState>,
     command_rx: Receiver<PlayerCommand>,
     event_tx: Sender<PlayerEvent>,
-    mut producer: Producer<f32>,
+    mut producer: Producer<S>,
     viz_tx: Sender<SpectrumData>,
-    output_sample_rate: u32,
-    output_channels: u16,
+    output: (u32, u16, OutputSampleFormat, OutputPolicy),
 ) {
-    let mut ctx = AudioThreadContext::new(output_sample_rate, output_channels, event_tx);
+    let mut ctx = AudioThreadContext::new(output.0, output.1, event_tx);
+    ctx.output_format = output.2;
+    ctx.policy = output.3;
 
     loop {
-        let is_idle = matches!(
-            state.read().status,
-            PlaybackStatus::Stopped | PlaybackStatus::Paused
-        );
-
-        // Block on commands when idle, poll when playing
-        let command = if is_idle {
-            command_rx.recv().ok()
-        } else {
-            command_rx.try_recv().ok()
+        if audio_shared.cancelled() {
+            break;
+        }
+        if audio_shared.device_lost() {
+            audio_shared.set_playing(false);
+            state.write().status = PlaybackStatus::Stopped;
+            ctx.emit(PlayerEvent::Error(
+                "Audio output stream failed; no device switch attempted".into(),
+            ));
+            ctx.emit(PlayerEvent::StatusChanged(PlaybackStatus::Stopped));
+            break;
+        }
+        // Timed command waits replace producer spin/sleeps, so full rings,
+        // paused callbacks and a missing consumer cannot trap cancellation.
+        let command = match command_rx.recv_timeout(Duration::from_millis(1)) {
+            Ok(command) => Some(command),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         };
 
         // Process command if received
@@ -900,14 +1127,12 @@ fn audio_thread_main(
         {
             break;
         }
+        ctx.finish_flush(&audio_shared, &state);
 
         // Decode audio when playing
-        if state.read().status == PlaybackStatus::Playing {
-            if !ctx.decode_and_send(&mut producer, &viz_tx, &state, &audio_shared) {
-                break;
-            }
-        } else if !is_idle {
-            thread::sleep(Duration::from_millis(10));
+        let playing = state.read().status == PlaybackStatus::Playing;
+        if playing && !ctx.decode_and_send(&mut producer, &viz_tx, &state, &audio_shared) {
+            break;
         }
     }
 }
@@ -952,7 +1177,7 @@ mod cpal_api_tests {
         let _i16_format: SampleFormat = SampleFormat::I16;
 
         // Verify Debug impl (used in error messages)
-        let _ = format!("{:?}", _f32_format);
+        let _ = format!("{_f32_format:?}");
     }
 
     /// Verify StreamConfig can be constructed with our parameters
@@ -1025,5 +1250,426 @@ mod cpal_api_tests {
         // Just verify the type exists
         #[allow(dead_code)]
         fn callback_signature(_data: &mut [f32], _info: &cpal::OutputCallbackInfo) {}
+    }
+}
+
+#[cfg(test)]
+mod callback_buffer_tests {
+    use super::{write_full_i16_output, write_full_output};
+    use rtrb::RingBuffer;
+
+    fn wrapped_consumer() -> rtrb::Consumer<f32> {
+        let (mut producer, mut consumer) = RingBuffer::new(4);
+        for sample in [-0.8, -0.6, -0.4, -0.25] {
+            producer.push(sample).unwrap();
+        }
+        for _ in 0..3 {
+            consumer.pop().unwrap();
+        }
+        for sample in [0.0, 0.5, 1.0] {
+            producer.push(sample).unwrap();
+        }
+        consumer
+    }
+
+    #[cfg(test)]
+    mod resilience_control_tests {
+        use crate::player::audio::*;
+        use crossbeam_channel::bounded;
+
+        #[test]
+        fn typed_integer_thread_pipeline_keeps_pending_audio_and_drains_exactly_once() {
+            let (events, _) = bounded(64);
+            let mut context = AudioThreadContext::<i32>::new(1000, 1, events);
+            context.policy = OutputPolicy::PreserveInteger(super::super::super::NativeSource {
+                sample_rate: 1000,
+                channels: 1,
+                bit_depth: 16,
+            });
+            context.output_format = OutputSampleFormat::I32;
+            context.decoder = Some(AudioDecoder::test_pcm_decoder());
+            let state = RwLock::new(PlayerState {
+                status: PlaybackStatus::Playing,
+                ..PlayerState::default()
+            });
+            let shared = AudioSharedState::new();
+            shared.require_unity_volume();
+            shared.set_playing(true);
+            let layout = BufferConfig {
+                capacity_ms: 20,
+                startup_ms: 1,
+                recovery_ms: 2,
+            }
+            .layout(1000, 1)
+            .unwrap();
+            let (mut producer, mut consumer) = RingBuffer::new(layout.capacity);
+            let mut renderer = Renderer::new(layout);
+            let (viz, _) = bounded(4);
+            let mut heard = Vec::new();
+            let mut output = [99_i32; 7];
+            for _ in 0..100 {
+                context.decode_and_send(&mut producer, &viz, &state, &shared);
+                let before = shared.samples_processed();
+                renderer.render(&mut output, &mut consumer, &shared);
+                let count = (shared.samples_processed() - before) as usize;
+                heard.extend_from_slice(&output[..count]);
+                if state.read().status == PlaybackStatus::Stopped {
+                    break;
+                }
+            }
+            assert_eq!(
+                heard,
+                (1..=200).map(|sample| sample << 16).collect::<Vec<i32>>()
+            );
+            assert_eq!(state.read().status, PlaybackStatus::Stopped);
+            assert_eq!(shared.position(), Duration::from_millis(200));
+            assert!(context.decoder.is_none());
+            assert!(context.resampler.is_none());
+        }
+
+        #[test]
+        fn typed_integer_producer_cancellation_never_waits_for_a_callback() {
+            for cancelled in [false, true] {
+                let (commands, rx) = bounded(1);
+                let (events, _) = bounded(4);
+                let (viz, _) = bounded(4);
+                let shared = AudioSharedState::new();
+                if cancelled {
+                    shared.cancel();
+                } else {
+                    drop(commands);
+                }
+                let (producer, _consumer) = RingBuffer::<i32>::new(20);
+                audio_thread_main(
+                    Arc::new(RwLock::new(PlayerState::default())),
+                    shared,
+                    rx,
+                    events,
+                    producer,
+                    viz,
+                    (
+                        1000,
+                        1,
+                        OutputSampleFormat::I32,
+                        OutputPolicy::PreserveInteger(super::super::super::NativeSource {
+                            sample_rate: 1000,
+                            channels: 1,
+                            bit_depth: 32,
+                        }),
+                    ),
+                );
+            }
+        }
+
+        fn context() -> (
+            AudioThreadContext,
+            RwLock<PlayerState>,
+            Arc<AudioSharedState>,
+            Receiver<PlayerEvent>,
+        ) {
+            let (events, rx) = bounded(64);
+            let mut context = AudioThreadContext::new(1000, 1, events);
+            context.decoder = Some(AudioDecoder::test_pcm_decoder());
+            context.resampler = Some(Resampler::new(1000, 1000, 1));
+            let state = RwLock::new(PlayerState {
+                status: PlaybackStatus::Playing,
+                ..PlayerState::default()
+            });
+            let shared = AudioSharedState::new();
+            shared.set_playing(true);
+            (context, state, shared, rx)
+        }
+
+        #[test]
+        fn remote_source_load_and_seek_use_decoder_without_a_filesystem_path() {
+            struct MemoryFactory;
+            impl super::super::super::SourceFactory for MemoryFactory {
+                fn open(
+                    &self,
+                ) -> Result<
+                    Box<dyn super::super::super::MediaSource>,
+                    super::super::super::PlayerError,
+                > {
+                    let mut wav = Vec::new();
+                    let samples = 200_u32;
+                    wav.extend_from_slice(b"RIFF");
+                    wav.extend_from_slice(&(36 + samples * 2).to_le_bytes());
+                    wav.extend_from_slice(b"WAVEfmt ");
+                    wav.extend_from_slice(&16_u32.to_le_bytes());
+                    wav.extend_from_slice(&1_u16.to_le_bytes());
+                    wav.extend_from_slice(&1_u16.to_le_bytes());
+                    wav.extend_from_slice(&1000_u32.to_le_bytes());
+                    wav.extend_from_slice(&2000_u32.to_le_bytes());
+                    wav.extend_from_slice(&2_u16.to_le_bytes());
+                    wav.extend_from_slice(&16_u16.to_le_bytes());
+                    wav.extend_from_slice(b"data");
+                    wav.extend_from_slice(&(samples * 2).to_le_bytes());
+                    for sample in 1_i16..=200 {
+                        wav.extend_from_slice(&sample.to_le_bytes());
+                    }
+                    Ok(Box::new(std::io::Cursor::new(wav)))
+                }
+            }
+            let (mut context, state, shared, events) = context();
+            let (mut producer, _consumer) = RingBuffer::new(20);
+            let source = super::super::super::RemoteSource {
+                identity: "account:drive:item".into(),
+                extension: Some("wav".into()),
+                factory: Arc::new(MemoryFactory),
+            };
+            context.handle_command(
+                PlayerCommand::LoadSource {
+                    source: source.clone(),
+                    request_id: 1,
+                },
+                &state,
+                &shared,
+                &mut producer,
+            );
+            context.handle_command(PlayerCommand::Play, &state, &shared, &mut producer);
+            assert_eq!(state.read().current_track, None);
+            assert_eq!(
+                state.read().current_source.as_deref(),
+                Some("account:drive:item")
+            );
+            let events: Vec<_> = events.try_iter().collect();
+            assert!(events.iter().any(|event| matches!(
+                event,
+                PlayerEvent::SourceLoaded {
+                    identity,
+                    request_id: 1,
+                    ..
+                } if identity == "account:drive:item"
+            )));
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, PlayerEvent::TrackLoaded { .. }))
+            );
+            context.handle_command(PlayerCommand::Seek(0.5), &state, &shared, &mut producer);
+            assert_eq!(
+                context.position_after_flush,
+                Some(Duration::from_millis(100))
+            );
+            context.handle_command(
+                PlayerCommand::SeekSource {
+                    source,
+                    request_id: 2,
+                    position: 0.75,
+                    paused: true,
+                },
+                &state,
+                &shared,
+                &mut producer,
+            );
+            assert_eq!(
+                context.position_after_flush,
+                Some(Duration::from_millis(150))
+            );
+            assert!(context.decoder.is_some());
+            assert_eq!(state.read().status, PlaybackStatus::Paused);
+            assert_eq!(context.active_source_request_id, Some(2));
+        }
+
+        #[test]
+        fn full_ring_pause_seek_and_stop_cancel_pending_audio_without_waiting_for_consumer() {
+            let (mut context, state, shared, _events) = context();
+            let (mut producer, mut consumer) = RingBuffer::new(20);
+            let (viz, _) = bounded(4);
+            let layout = BufferConfig {
+                capacity_ms: 20,
+                startup_ms: 1,
+                recovery_ms: 2,
+            }
+            .layout(1000, 1)
+            .unwrap();
+            let mut render = Renderer::new(layout);
+            context.decode_and_send(&mut producer, &viz, &state, &shared);
+            assert_eq!(producer.slots(), 0);
+            assert_eq!(context.pending_offset, 20);
+            assert_eq!(context.pending_samples.len(), 200);
+            // A producer retry on a full ring returns, rather than spinning forever.
+            context.decode_and_send(&mut producer, &viz, &state, &shared);
+            assert_eq!(context.pending_offset, 20);
+            context.handle_command(PlayerCommand::Pause, &state, &shared, &mut producer);
+            let mut output = [99.0; 4];
+            render.render(&mut output, &mut consumer, &shared);
+            assert_eq!(output, [0.0; 4]);
+            assert_eq!(consumer.slots(), 20);
+            context.handle_command(PlayerCommand::Seek(0.5), &state, &shared, &mut producer);
+            assert!(context.pending_samples.is_empty());
+            assert!(!shared.flush_complete());
+            context.decode_and_send(&mut producer, &viz, &state, &shared);
+            assert_eq!(consumer.slots(), 20); // No new pushes before acknowledgement.
+            render.render(&mut output, &mut consumer, &shared);
+            assert_eq!(output, [0.0; 4]);
+            assert_eq!(consumer.slots(), 0);
+            assert!(context.finish_flush(&shared, &state));
+            assert_eq!(shared.position(), Duration::from_millis(100));
+            context.handle_command(PlayerCommand::Play, &state, &shared, &mut producer);
+            context.decode_and_send(&mut producer, &viz, &state, &shared);
+            render.render(&mut output, &mut consumer, &shared);
+            assert_eq!(
+                output,
+                [101.0, 102.0, 103.0, 104.0].map(|sample| sample / 32768.0)
+            );
+            assert_eq!(shared.position(), Duration::from_millis(104));
+            context.handle_command(PlayerCommand::Stop, &state, &shared, &mut producer);
+            assert!(context.pending_samples.is_empty());
+            render.render(&mut output, &mut consumer, &shared);
+            assert_eq!(output, [0.0; 4]);
+            assert!(context.finish_flush(&shared, &state));
+            assert_eq!(consumer.slots(), 0);
+            assert_eq!(shared.position(), Duration::ZERO);
+        }
+
+        #[test]
+        fn producer_eof_waits_until_last_queued_sample_has_been_rendered() {
+            let (mut context, state, shared, events) = context();
+            let (mut producer, mut consumer) = RingBuffer::new(20);
+            let (viz, _) = bounded(4);
+            let layout = BufferConfig {
+                capacity_ms: 20,
+                startup_ms: 20,
+                recovery_ms: 20,
+            }
+            .layout(1000, 1)
+            .unwrap();
+            let mut render = Renderer::new(layout);
+            let mut heard = Vec::new();
+            for _ in 0..100 {
+                context.decode_and_send(&mut producer, &viz, &state, &shared);
+                let mut output = [0.0; 7];
+                let before = shared.samples_processed();
+                render.render(&mut output, &mut consumer, &shared);
+                let rendered = (shared.samples_processed() - before) as usize;
+                heard.extend_from_slice(&output[..rendered]);
+                assert!(output[rendered..].iter().all(|sample| *sample == 0.0));
+                if state.read().status == PlaybackStatus::Stopped {
+                    break;
+                }
+            }
+            assert_eq!(
+                heard,
+                (1..=200).map(|n| n as f32 / 32768.0).collect::<Vec<_>>()
+            );
+            assert_eq!(shared.position(), Duration::from_millis(200));
+            assert_eq!(state.read().status, PlaybackStatus::Stopped);
+            assert_eq!(
+                events
+                    .try_iter()
+                    .filter(|event| matches!(event, PlayerEvent::PlaybackFinished))
+                    .count(),
+                1
+            );
+        }
+
+        #[test]
+        fn failed_replacement_cancels_old_decoder_pending_and_queued_audio() {
+            let (mut context, state, shared, events) = context();
+            let (mut producer, mut consumer) = RingBuffer::new(20);
+            let (viz, _) = bounded(4);
+            context.decode_and_send(&mut producer, &viz, &state, &shared);
+            context.handle_command(
+                PlayerCommand::Load(PathBuf::from(r"missing-resilience-fixture\audio.wav")),
+                &state,
+                &shared,
+                &mut producer,
+            );
+            context.handle_command(PlayerCommand::Play, &state, &shared, &mut producer);
+            assert!(context.decoder.is_none());
+            assert!(context.pending_samples.is_empty());
+            assert_eq!(state.read().status, PlaybackStatus::Stopped);
+            let layout = BufferConfig {
+                capacity_ms: 20,
+                startup_ms: 1,
+                recovery_ms: 2,
+            }
+            .layout(1000, 1)
+            .unwrap();
+            let mut render = Renderer::new(layout);
+            let mut output = [99.0; 4];
+            render.render(&mut output, &mut consumer, &shared);
+            assert_eq!(output, [0.0; 4]);
+            assert_eq!(consumer.slots(), 0);
+            assert!(
+                events
+                    .try_iter()
+                    .any(|event| matches!(event, PlayerEvent::Error(_)))
+            );
+        }
+
+        #[test]
+        fn disconnected_or_cancelled_producer_exits_even_without_callbacks() {
+            for cancelled in [false, true] {
+                let (commands, rx) = bounded(1);
+                let (events, _) = bounded(4);
+                let (viz, _) = bounded(4);
+                let shared = AudioSharedState::new();
+                if cancelled {
+                    shared.cancel();
+                } else {
+                    drop(commands);
+                }
+                let (producer, _consumer) = RingBuffer::<f32>::new(20);
+                audio_thread_main(
+                    Arc::new(RwLock::new(PlayerState::default())),
+                    shared,
+                    rx,
+                    events,
+                    producer,
+                    viz,
+                    (
+                        1000,
+                        1,
+                        OutputSampleFormat::F32,
+                        OutputPolicy::DeviceDefault,
+                    ),
+                );
+            }
+        }
+
+        #[test]
+        fn channel_mapping_preserves_frame_order_before_ring_enqueue() {
+            assert_eq!(
+                map_channels(vec![0.25, -0.5], 1, 2),
+                [0.25, 0.25, -0.5, -0.5]
+            );
+            assert_eq!(
+                map_channels(vec![0.5, 0.25, -0.5, -0.25], 2, 1),
+                [0.375, -0.375]
+            );
+            assert_eq!(
+                map_channels(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 6, 6),
+                [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+            );
+        }
+    }
+    #[test]
+    fn full_callback_converts_wrapped_ring_samples_without_a_staging_buffer() {
+        let mut consumer = wrapped_consumer();
+        let chunk = consumer.read_chunk(4).unwrap();
+        let (first, second) = chunk.as_slices();
+        assert!(!first.is_empty());
+        assert!(!second.is_empty());
+
+        let mut output = [0.0; 4];
+        write_full_output(&mut output, first, second, 0.5);
+
+        assert_eq!(output, [-0.125, 0.0, 0.25, 0.5]);
+        chunk.commit(4);
+    }
+
+    #[test]
+    fn full_i16_callback_converts_both_sides_of_a_wrapped_ring_chunk() {
+        let mut consumer = wrapped_consumer();
+        let chunk = consumer.read_chunk(4).unwrap();
+        let (first, second) = chunk.as_slices();
+        let mut output = [0; 4];
+
+        write_full_i16_output(&mut output, first, second, 0.5);
+
+        assert_eq!(output, [-4_096, 0, 8_192, 16_384]);
+        chunk.commit(4);
     }
 }

@@ -257,8 +257,7 @@ fn run_media_controls(
             if hwnd.is_null() {
                 let error = windows_sys::Win32::Foundation::GetLastError();
                 return Err(format!(
-                    "Failed to create window for media controls (error code: {})",
-                    error
+                    "Failed to create window for media controls (error code: {error})"
                 ));
             }
 
@@ -282,7 +281,7 @@ fn run_media_controls(
     };
 
     let mut controls = MediaControls::new(config)
-        .map_err(|e| format!("Failed to create media controls: {:?}", e))?;
+        .map_err(|e| format!("Failed to create media controls: {e:?}"))?;
 
     // Set up event handler
     let tx = command_tx.clone();
@@ -312,7 +311,7 @@ fn run_media_controls(
                 tracing::warn!("Failed to send media control command: {}", e);
             }
         })
-        .map_err(|e| format!("Failed to attach event handler: {:?}", e))?;
+        .map_err(|e| format!("Failed to attach event handler: {e:?}"))?;
 
     // Set initial metadata so SMTC knows we're a media app
     controls
@@ -323,14 +322,14 @@ fn run_media_controls(
             duration: None,
             cover_url: None,
         })
-        .map_err(|e| format!("Failed to set initial metadata: {:?}", e))?;
+        .map_err(|e| format!("Failed to set initial metadata: {e:?}"))?;
 
     // Windows SMTC quirk: We need to cycle through states to fully activate the session.
     // The first button press often just "wakes up" the session without triggering an event.
     // By setting Playing then Paused, we ensure the session is fully active.
     controls
         .set_playback(MediaPlayback::Playing { progress: None })
-        .map_err(|e| format!("Failed to set initial playing state: {:?}", e))?;
+        .map_err(|e| format!("Failed to set initial playing state: {e:?}"))?;
 
     // Small delay to let Windows process the state change
     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -338,7 +337,7 @@ fn run_media_controls(
     // Now set to Paused - this ensures buttons are responsive from the first press
     controls
         .set_playback(MediaPlayback::Paused { progress: None })
-        .map_err(|e| format!("Failed to set playback state: {:?}", e))?;
+        .map_err(|e| format!("Failed to set playback state: {e:?}"))?;
 
     tracing::info!("Media controls initialized");
 

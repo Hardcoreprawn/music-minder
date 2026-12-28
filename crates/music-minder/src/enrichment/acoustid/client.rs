@@ -88,8 +88,7 @@ impl AcoustIdClient {
             .await
             .map_err(|e| match e {
                 CircuitBreakerError::CircuitOpen(name) => EnrichmentError::Network(format!(
-                    "Circuit breaker '{}' is open - service appears to be down",
-                    name
+                    "Circuit breaker '{name}' is open - service appears to be down"
                 )),
                 CircuitBreakerError::Request(err) => err,
             })?;
@@ -157,8 +156,7 @@ impl AcoustIdClient {
                     // Check if this is a transient error worth retrying
                     if Self::is_transient_error(&e) {
                         last_error = Some(EnrichmentError::Network(format!(
-                            "Transient network error: {}",
-                            e
+                            "Transient network error: {e}"
                         )));
                         continue;
                     }

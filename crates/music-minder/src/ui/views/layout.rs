@@ -21,6 +21,10 @@ pub fn loaded_view(s: &LoadedState) -> Element<'_, Message> {
     let main_content = match s.active_pane {
         ActivePane::Library => library_pane(s),
         ActivePane::NowPlaying => now_playing_pane(s),
+        ActivePane::PlaybackHealth => scrollable(super::playback_health::playback_health_view(s))
+            .height(Length::Fill)
+            .style(theme::scrollbar_style)
+            .into(),
         ActivePane::Enrich => enrich_pane(s),
         ActivePane::Settings => settings_pane(s),
         ActivePane::Diagnostics => diagnostics_pane(s),
@@ -39,10 +43,29 @@ pub fn loaded_view(s: &LoadedState) -> Element<'_, Message> {
             ..Default::default()
         });
 
-    let base_layout: Element<'_, Message> =
-        column![row![sidebar, content_area].height(Length::Fill), player_bar,]
-            .spacing(0)
-            .into();
+    let activity = container(
+        row![
+            text("Last action:")
+                .size(typography::SIZE_SMALL)
+                .color(color::TEXT_SECONDARY),
+            text(&s.status_message)
+                .size(typography::SIZE_SMALL)
+                .color(color::TEXT_PRIMARY)
+                .width(Length::Fill),
+        ]
+        .spacing(spacing::SM),
+    )
+    .padding([spacing::XS, spacing::LG])
+    .width(Length::Fill)
+    .style(|_| theme::container_style(color::SURFACE));
+
+    let base_layout: Element<'_, Message> = column![
+        row![sidebar, content_area].height(Length::Fill),
+        activity,
+        player_bar,
+    ]
+    .spacing(0)
+    .into();
 
     // Build stack of overlays
     let mut layers: Vec<Element<'_, Message>> = vec![base_layout];
@@ -94,16 +117,19 @@ fn watcher_status_indicator(s: &LoadedState, collapsed: bool) -> Element<'_, Mes
                     )
                     .width(Length::Fixed(12.0))
                     .center_x(Length::Fixed(12.0)),
-                    text(format!("Syncing {}...", s.watcher_state.pending_changes))
-                        .size(typography::SIZE_TINY)
-                        .color(color::SUCCESS),
+                    text(format!(
+                        "{} local changes pending",
+                        s.watcher_state.pending_changes
+                    ))
+                    .size(typography::SIZE_TINY)
+                    .color(color::SUCCESS),
                 ]
                 .spacing(spacing::XS)
                 .into()
             } else {
                 row![
                     text("●").size(8).color(color::SUCCESS),
-                    text(" Watching")
+                    text(" Watching local folders")
                         .size(typography::SIZE_TINY)
                         .color(color::TEXT_MUTED),
                 ]
@@ -111,7 +137,7 @@ fn watcher_status_indicator(s: &LoadedState, collapsed: bool) -> Element<'_, Mes
                 .into()
             }
         } else {
-            text("Not watching")
+            text("Local watching off")
                 .size(typography::SIZE_TINY)
                 .color(color::TEXT_MUTED)
                 .into()
@@ -128,7 +154,7 @@ fn watcher_status_indicator(s: &LoadedState, collapsed: bool) -> Element<'_, Mes
             refresh_btn.on_press(Message::RescanLibrary)
         };
 
-        row![status_text, Space::with_width(Length::Fill), refresh_btn]
+        row![status_text, Space::new().width(Length::Fill), refresh_btn]
             .spacing(spacing::SM)
             .align_y(iced::Alignment::Center)
             .into()
@@ -137,12 +163,12 @@ fn watcher_status_indicator(s: &LoadedState, collapsed: bool) -> Element<'_, Mes
 
 /// Horizontal divider for sidebar sections
 fn sidebar_divider() -> Element<'static, Message> {
-    container(Space::new(Length::Fill, Length::Fixed(1.0)))
+    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
         .style(|_| container::Style {
             background: Some(iced::Background::Color(color::BORDER_SUBTLE)),
             ..Default::default()
         })
-        .padding([0, spacing::XS])
+        .padding([0.0, spacing::XS])
         .into()
 }
 
@@ -150,13 +176,14 @@ fn sidebar_divider() -> Element<'static, Message> {
 fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
     let collapsed = s.sidebar_collapsed;
     let sidebar_width = if collapsed {
-        layout::SIDEBAR_COLLAPSED as f32
+        layout::SIDEBAR_COLLAPSED
     } else {
-        layout::SIDEBAR_WIDTH as f32
+        layout::SIDEBAR_WIDTH
     };
 
     let is_library = s.active_pane == ActivePane::Library;
     let is_playing = s.active_pane == ActivePane::NowPlaying;
+    let is_playback_health = s.active_pane == ActivePane::PlaybackHealth;
     let is_enrich = s.active_pane == ActivePane::Enrich;
     let is_settings = s.active_pane == ActivePane::Settings;
     let is_diagnostics = s.active_pane == ActivePane::Diagnostics;
@@ -185,13 +212,13 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
     };
 
     // Helper to render the system status icon (animated spinner when loading)
-    let render_status_icon = |size: u16| -> Element<'_, Message> {
+    let render_status_icon = |size: f32| -> Element<'_, Message> {
         if system_status.3 {
             // Loading: use animated ASCII spinner in fixed-width container to prevent jitter
             let spinner_char = icons::spinner_frame(s.animation_tick);
             container(text(spinner_char).size(size).color(system_status.1))
-                .width(Length::Fixed(size as f32))
-                .center_x(Length::Fixed(size as f32))
+                .width(Length::Fixed(size))
+                .center_x(Length::Fixed(size))
                 .into()
         } else {
             // Loaded: use Font Awesome icon
@@ -233,7 +260,7 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
             .on_press(Message::SwitchPane(pane));
 
             tooltip(btn, label, tooltip::Position::Right)
-                .gap(spacing::SM as f32)
+                .gap(spacing::SM)
                 .style(|_| container::Style {
                     background: Some(iced::Background::Color(color::SURFACE_ELEVATED)),
                     border: iced::Border {
@@ -284,11 +311,11 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
         column![
             // App icon (music note as logo)
             container(icon_sized(icons::MUSIC, typography::SIZE_TITLE).color(color::PRIMARY))
-                .padding([spacing::SM, 0])
+                .padding([spacing::SM, 0.0])
                 .center_x(Length::Fill),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             sidebar_divider(),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             // Navigation icons
             nav_button(
                 icons::MUSIC,
@@ -296,23 +323,29 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
                 is_playing,
                 ActivePane::NowPlaying
             ),
+            nav_button(
+                icons::HEADPHONES,
+                "Playback Health",
+                is_playback_health,
+                ActivePane::PlaybackHealth
+            ),
             nav_button(icons::LIST, "Library", is_library, ActivePane::Library),
             nav_button(icons::WAND, "Enrich", is_enrich, ActivePane::Enrich),
             nav_button(icons::GEAR, "Settings", is_settings, ActivePane::Settings),
-            Space::with_height(Length::Fill),
+            Space::new().height(Length::Fill),
             // Status section (compact)
             sidebar_divider(),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             watcher_status_indicator(s, true),
-            Space::with_height(spacing::XS),
+            Space::new().height(spacing::XS),
             // Track count as icon with tooltip
             tooltip(
                 container(icon_sized(icons::DISC, typography::SIZE_SMALL).color(color::TEXT_MUTED))
                     .center_x(Length::Fill),
-                text(format!("{} tracks", track_count)).size(typography::SIZE_SMALL),
+                text(format!("{track_count} tracks")).size(typography::SIZE_SMALL),
                 tooltip::Position::Right
             )
-            .gap(spacing::SM as f32)
+            .gap(spacing::SM)
             .style(|_| container::Style {
                 background: Some(iced::Background::Color(color::SURFACE_ELEVATED)),
                 border: iced::Border {
@@ -322,9 +355,9 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
                 },
                 ..Default::default()
             }),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             sidebar_divider(),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             // System status (icon only with tooltip)
             tooltip(
                 button(
@@ -341,7 +374,7 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
                 text(format!("System: {}", system_status.2)).size(typography::SIZE_SMALL),
                 tooltip::Position::Right
             )
-            .gap(spacing::SM as f32)
+            .gap(spacing::SM)
             .style(|_| container::Style {
                 background: Some(iced::Background::Color(color::SURFACE_ELEVATED)),
                 border: iced::Border {
@@ -351,9 +384,9 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
                 },
                 ..Default::default()
             }),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             sidebar_divider(),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             // Toggle expand button
             toggle_btn,
         ]
@@ -369,10 +402,10 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
                     .size(typography::SIZE_TITLE)
                     .color(color::TEXT_PRIMARY)
             )
-            .padding([spacing::SM, 0]),
-            Space::with_height(spacing::MD),
+            .padding([spacing::SM, 0.0]),
+            Space::new().height(spacing::MD),
             sidebar_divider(),
-            Space::with_height(spacing::MD),
+            Space::new().height(spacing::MD),
             // Navigation buttons
             nav_button(
                 icons::MUSIC,
@@ -380,41 +413,47 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
                 is_playing,
                 ActivePane::NowPlaying
             ),
+            nav_button(
+                icons::HEADPHONES,
+                "Playback Health",
+                is_playback_health,
+                ActivePane::PlaybackHealth
+            ),
             nav_button(icons::LIST, "Library", is_library, ActivePane::Library),
             nav_button(icons::WAND, "Enrich", is_enrich, ActivePane::Enrich),
             nav_button(icons::GEAR, "Settings", is_settings, ActivePane::Settings),
-            Space::with_height(Length::Fill),
+            Space::new().height(Length::Fill),
             // Stats section header
             sidebar_divider(),
-            Space::with_height(spacing::MD),
+            Space::new().height(spacing::MD),
             text("Status")
                 .size(typography::SIZE_TINY)
                 .color(color::TEXT_MUTED),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             // Watcher status with icon
             watcher_status_indicator(s, false),
             // Track count
             row![
                 icon_sized(icons::DISC, typography::SIZE_SMALL).color(color::TEXT_MUTED),
-                Space::with_width(spacing::XS),
-                text(format!("{} tracks", track_count))
+                Space::new().width(spacing::XS),
+                text(format!("{track_count} tracks"))
                     .size(typography::SIZE_SMALL)
                     .color(color::TEXT_MUTED),
             ]
             .align_y(iced::Alignment::Center),
-            Space::with_height(spacing::MD),
+            Space::new().height(spacing::MD),
             sidebar_divider(),
-            Space::with_height(spacing::MD),
+            Space::new().height(spacing::MD),
             // System status section - clickable to go to Diagnostics
             button(
                 row![
                     text("System")
                         .size(typography::SIZE_SMALL)
                         .color(color::TEXT_MUTED),
-                    Space::with_width(Length::Fill),
+                    Space::new().width(Length::Fill),
                     row![
                         render_status_icon(typography::SIZE_SMALL),
-                        Space::with_width(spacing::XS),
+                        Space::new().width(spacing::XS),
                         text(system_status.2)
                             .size(typography::SIZE_SMALL)
                             .color(system_status.1),
@@ -432,9 +471,9 @@ fn sidebar_view(s: &LoadedState) -> Element<'_, Message> {
                 theme::button_nav
             })
             .on_press(Message::SwitchPane(ActivePane::Diagnostics)),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             sidebar_divider(),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             // Toggle collapse button
             toggle_btn,
         ]
@@ -474,10 +513,10 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
         };
 
     // Cover art display (300x300 per design doc)
-    let cover_size = layout::COVER_ART_LARGE as f32;
+    let cover_size = layout::COVER_ART_LARGE;
     let cover_widget: Element<Message> = if let Some(ref cover) = s.cover_art.current {
         container(
-            image(image::Handle::from_bytes(cover.data.clone()))
+            image(cover.handle.clone())
                 .width(Length::Fixed(cover_size))
                 .height(Length::Fixed(cover_size)),
         )
@@ -512,7 +551,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
 
         let content = column![
             icon_sized(icon, 72).color(color::TEXT_MUTED),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             text(message)
                 .size(typography::SIZE_BODY)
                 .color(color::TEXT_MUTED),
@@ -555,7 +594,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
     };
 
     // Track info section (right of cover art)
-    let track_info_section = if state.current_track.is_some() {
+    let track_info_section = if state.current_track.is_some() || s.cloud.current.is_some() {
         // Format info line (e.g., "FLAC • 44.1kHz • 16bit")
         let format_info = state.format_info();
 
@@ -576,7 +615,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
             text(track_name)
                 .size(typography::SIZE_HERO)
                 .color(color::TEXT_PRIMARY),
-            Space::with_height(spacing::XS),
+            Space::new().height(spacing::XS),
             // Artist
             text(artist_name)
                 .size(typography::SIZE_TITLE)
@@ -585,7 +624,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
             text(album_name)
                 .size(typography::SIZE_HEADING)
                 .color(color::TEXT_MUTED),
-            Space::with_height(spacing::LG),
+            Space::new().height(spacing::LG),
             // Format info with lossless badge
             row![
                 text(format_info)
@@ -604,7 +643,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
             text("No Track Playing")
                 .size(typography::SIZE_HERO)
                 .color(color::TEXT_MUTED),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             text("Select a track from the library")
                 .size(typography::SIZE_BODY)
                 .color(color::TEXT_MUTED),
@@ -615,7 +654,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
     // Cover + Info row
     let track_display = row![
         cover_widget,
-        Space::with_width(spacing::XL),
+        Space::new().width(spacing::XL),
         track_info_section,
     ]
     .align_y(iced::Alignment::Start);
@@ -641,7 +680,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_SECONDARY)
         } else {
-            text(format!("{} tracks", queue_len))
+            text(format!("{queue_len} tracks"))
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_MUTED)
         };
@@ -683,12 +722,12 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
             text("Queue")
                 .size(typography::SIZE_HEADING)
                 .color(color::TEXT_PRIMARY),
-            Space::with_width(spacing::MD),
+            Space::new().width(spacing::MD),
             shuffle_btn,
             repeat_btn,
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             position_text,
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             clear_btn,
         ]
         .align_y(iced::Alignment::Center);
@@ -749,13 +788,14 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
                         color::TEXT_SECONDARY
                     };
 
-                    let display_text = if let Some(track) = s.track_info_by_path(&item.path) {
+                    let display_text = if let Some(track) = item
+                        .path
+                        .as_ref()
+                        .and_then(|path| s.track_info_by_path(path))
+                    {
                         format!("{} - {}", track.artist_name, track.title)
                     } else {
-                        item.path
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "Unknown".to_string())
+                        item.display_title()
                     };
 
                     // Index number with current/selection indicator
@@ -801,7 +841,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
                         row![
                             container(index_widget).width(Length::Fixed(24.0)),
                             text(display_text).size(typography::SIZE_SMALL).color(fg),
-                            Space::with_width(Length::Fill),
+                            Space::new().width(Length::Fill),
                         ]
                         .align_y(iced::Alignment::Center),
                     )
@@ -823,20 +863,20 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
                     // Wrap grip handle in a container for consistent sizing
                     let grip_container = container(grip_handle)
                         .width(Length::Fixed(16.0))
-                        .padding([spacing::XS, 0]);
+                        .padding([spacing::XS, 0.0]);
 
                     let queue_row = row![
                         grip_container,
                         track_btn,
                         remove_btn,
-                        Space::with_width(spacing::SM)
+                        Space::new().width(spacing::SM)
                     ]
                     .align_y(iced::Alignment::Center);
 
                     // Add drop indicator line at the appropriate position
                     // Shows WHERE the item will land after drop
                     let drop_line = || {
-                        container(Space::with_height(2))
+                        container(Space::new().height(2))
                             .width(Length::Fill)
                             .style(|_| container::Style {
                                 background: Some(iced::Background::Color(color::PRIMARY)),
@@ -894,7 +934,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
 
         column![
             queue_header,
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             queue_with_drag,
         ]
         .height(Length::Fill)
@@ -903,7 +943,7 @@ fn now_playing_pane(s: &LoadedState) -> Element<'_, Message> {
     // Simple layout: cover+info at top, queue takes remaining space
     column![
         track_display,
-        Space::with_height(spacing::XL),
+        Space::new().height(spacing::XL),
         queue_section,
     ]
     .spacing(0)

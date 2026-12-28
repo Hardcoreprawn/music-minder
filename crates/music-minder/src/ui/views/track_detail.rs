@@ -22,23 +22,23 @@ pub fn track_detail_modal(s: &LoadedState) -> Option<Element<'_, Message>> {
     let content = column![
         // Header with close button
         modal_header(track),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Main content in scrollable area
         scrollable(
             column![
                 // File info section
                 file_info_section(s, track),
-                Space::with_height(spacing::MD),
+                Space::new().height(spacing::MD),
                 // Current metadata section
                 metadata_section(s, track),
-                Space::with_height(spacing::MD),
+                Space::new().height(spacing::MD),
                 // Enrichment section
                 enrichment_section(s),
             ]
             .spacing(spacing::SM)
         )
         .height(Length::Fill),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Action buttons
         action_buttons(s),
     ]
@@ -76,7 +76,7 @@ fn modal_header(track: &crate::db::TrackWithMetadata) -> Element<'_, Message> {
                 .color(color::TEXT_MUTED),
         ]
         .spacing(2),
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         button(icon_sized(icons::XMARK, typography::SIZE_HEADING).color(color::TEXT_SECONDARY))
             .padding(spacing::XS)
             .style(theme::button_ghost)
@@ -107,12 +107,12 @@ fn file_info_section<'a>(
 
         let bitrate_str = full
             .bitrate
-            .map(|br| format!("{} kbps", br))
+            .map(|br| format!("{br} kbps"))
             .unwrap_or_else(|| "—".to_string());
 
         let sample_rate_str = full
             .sample_rate
-            .map(|sr| format!("{} Hz", sr))
+            .map(|sr| format!("{sr} Hz"))
             .unwrap_or_else(|| "—".to_string());
 
         let channels_str = full
@@ -123,20 +123,20 @@ fn file_info_section<'a>(
                 } else if ch == 2 {
                     "Stereo".to_string()
                 } else {
-                    format!("{} channels", ch)
+                    format!("{ch} channels")
                 }
             })
             .unwrap_or_else(|| "—".to_string());
 
         let bits_str = full
             .bits_per_sample
-            .map(|b| format!("{}-bit", b))
+            .map(|b| format!("{b}-bit"))
             .unwrap_or_else(|| "—".to_string());
 
         let duration_str = {
             let mins = full.duration_secs as u32 / 60;
             let secs = full.duration_secs as u32 % 60;
-            format!("{}:{:02}", mins, secs)
+            format!("{mins}:{secs:02}")
         };
 
         let file_size_str = if full.file_size >= 1_000_000 {
@@ -183,7 +183,7 @@ fn file_info_section<'a>(
         let format_detail = if let Some(ref info) = s.track_detail.format_info {
             let mut details = vec![info.extension.to_uppercase()];
             if let Some(br) = info.bitrate {
-                details.push(format!("{}kbps", br));
+                details.push(format!("{br}kbps"));
             }
             if let Some(sr) = info.sample_rate {
                 details.push(format!("{}kHz", sr / 1000));
@@ -230,13 +230,13 @@ fn metadata_section(
         let album_artist = full.album_artist.clone().unwrap_or_else(|| "—".to_string());
 
         let track_str = match (full.track_number, full.total_tracks) {
-            (Some(t), Some(total)) => format!("{}/{}", t, total),
+            (Some(t), Some(total)) => format!("{t}/{total}"),
             (Some(t), None) => t.to_string(),
             _ => "—".to_string(),
         };
 
         let disc_str = match (full.disc_number, full.total_discs) {
-            (Some(d), Some(total)) => format!("{}/{}", d, total),
+            (Some(d), Some(total)) => format!("{d}/{total}"),
             (Some(d), None) => d.to_string(),
             _ => "—".to_string(),
         };
@@ -265,7 +265,7 @@ fn metadata_section(
 
         let quality_display = track
             .quality_score
-            .map(|q| format!("{}%", q))
+            .map(|q| format!("{q}%"))
             .unwrap_or_else(|| "Not assessed".to_string());
 
         // MusicBrainz IDs section
@@ -307,7 +307,7 @@ fn metadata_section(
                     album_artist.clone(),
                     full.album_artist.is_none()
                 ),
-                Space::with_height(spacing::XS),
+                Space::new().height(spacing::XS),
                 // Track info
                 text("Track Info")
                     .size(typography::SIZE_SMALL)
@@ -316,7 +316,7 @@ fn metadata_section(
                 metadata_row_owned("Disc #", disc_str, full.disc_number.is_none()),
                 metadata_row_owned("Year", year_str, full.year.is_none()),
                 metadata_row_owned("Genre", genre.clone(), full.genre.is_none()),
-                Space::with_height(spacing::XS),
+                Space::new().height(spacing::XS),
                 // Additional info
                 text("Additional")
                     .size(typography::SIZE_SMALL)
@@ -324,7 +324,7 @@ fn metadata_section(
                 metadata_row_owned("Composer", composer.clone(), full.composer.is_none()),
                 metadata_row_owned("Comment", comment.clone(), full.comment.is_none()),
                 metadata_row_owned("Lyrics", lyrics_preview, full.lyrics.is_none()),
-                Space::with_height(spacing::XS),
+                Space::new().height(spacing::XS),
                 // MusicBrainz IDs
                 text("MusicBrainz IDs")
                     .size(typography::SIZE_SMALL)
@@ -354,7 +354,7 @@ fn metadata_section(
                     truncate_id(&mb_track),
                     full.musicbrainz_track_id.is_none()
                 ),
-                Space::with_height(spacing::XS),
+                Space::new().height(spacing::XS),
                 // Quality
                 text("Quality")
                     .size(typography::SIZE_SMALL)
@@ -393,7 +393,7 @@ fn metadata_section(
 
         let quality_display = track
             .quality_score
-            .map(|q| format!("{}%", q))
+            .map(|q| format!("{q}%"))
             .unwrap_or_else(|| "Not assessed".to_string());
 
         section_container(
@@ -432,7 +432,7 @@ fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
                 text(spinner_frame(s.animation_tick))
                     .size(typography::SIZE_HEADING)
                     .color(color::PRIMARY),
-                Space::with_width(spacing::SM),
+                Space::new().width(spacing::SM),
                 text("Identifying track...")
                     .size(typography::SIZE_BODY)
                     .color(color::TEXT_SECONDARY),
@@ -456,7 +456,7 @@ fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
 
         // Format disc info
         let disc_str = match (id.track.disc_number, id.track.total_discs) {
-            (Some(d), Some(t)) => Some(format!("{}/{}", d, t)),
+            (Some(d), Some(t)) => Some(format!("{d}/{t}")),
             (Some(d), None) => Some(d.to_string()),
             _ => None,
         };
@@ -482,16 +482,16 @@ fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
         column![
             // Confidence indicator
             row![
-                text(format!("{}% confidence", confidence_pct))
+                text(format!("{confidence_pct}% confidence"))
                     .size(typography::SIZE_BODY)
                     .color(confidence_color),
-                Space::with_width(Length::Fill),
+                Space::new().width(Length::Fill),
                 if s.track_detail.tags_written {
                     Element::from(
                         row![
                             icon_sized(icons::CIRCLE_CHECK, typography::SIZE_SMALL)
                                 .color(color::SUCCESS),
-                            Space::with_width(spacing::XS),
+                            Space::new().width(spacing::XS),
                             text("Tags written!")
                                 .size(typography::SIZE_SMALL)
                                 .color(color::SUCCESS),
@@ -499,11 +499,11 @@ fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
                         .align_y(Alignment::Center),
                     )
                 } else {
-                    Element::from(Space::with_width(0))
+                    Element::from(Space::new().width(0))
                 },
             ]
             .align_y(Alignment::Center),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             // Show identified values as a diff
             diff_row("Title", id.track.title.as_deref()),
             diff_row("Artist", id.track.artist.as_deref()),
@@ -517,11 +517,11 @@ fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
             if id.track.recording_id.is_some() {
                 Element::from(
                     column![
-                        Space::with_height(spacing::XS),
+                        Space::new().height(spacing::XS),
                         row![
                             icon_sized(icons::CIRCLE_CHECK, typography::SIZE_SMALL)
                                 .color(color::SUCCESS),
-                            Space::with_width(spacing::XS),
+                            Space::new().width(spacing::XS),
                             text("MusicBrainz IDs")
                                 .size(typography::SIZE_SMALL)
                                 .color(color::TEXT_MUTED),
@@ -534,7 +534,7 @@ fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
                     .spacing(2),
                 )
             } else {
-                Element::from(Space::with_height(0))
+                Element::from(Space::new().height(0))
             },
         ]
         .spacing(spacing::XS)
@@ -544,7 +544,7 @@ fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
         container(
             row![
                 icon_sized(icons::CIRCLE_EXCLAIM, typography::SIZE_BODY).color(color::ERROR),
-                Space::with_width(spacing::SM),
+                Space::new().width(spacing::SM),
                 text(err).size(typography::SIZE_SMALL).color(color::ERROR),
             ]
             .align_y(Alignment::Center),
@@ -560,7 +560,7 @@ fn enrichment_section(s: &LoadedState) -> Element<'_, Message> {
                 text("Click 'Identify' to find metadata for this track")
                     .size(typography::SIZE_BODY)
                     .color(color::TEXT_MUTED),
-                Space::with_height(spacing::XS),
+                Space::new().height(spacing::XS),
                 text("Uses audio fingerprinting to match against the AcoustID database")
                     .size(typography::SIZE_SMALL)
                     .color(color::TEXT_MUTED),
@@ -589,7 +589,7 @@ fn action_buttons(s: &LoadedState) -> Element<'_, Message> {
         button(
             row![
                 icon_sized(icons::WAND, typography::SIZE_SMALL).color(color::TEXT_PRIMARY),
-                Space::with_width(spacing::XS),
+                Space::new().width(spacing::XS),
                 text(if s.track_detail.is_identifying {
                     "Identifying..."
                 } else {
@@ -602,12 +602,12 @@ fn action_buttons(s: &LoadedState) -> Element<'_, Message> {
         .padding([spacing::SM, spacing::MD])
         .style(theme::button_primary)
         .on_press_maybe(can_identify.then_some(Message::TrackDetailIdentify)),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         // Write tags button
         button(
             row![
                 icon_sized(icons::FLOPPY, typography::SIZE_SMALL).color(color::TEXT_PRIMARY),
-                Space::with_width(spacing::XS),
+                Space::new().width(spacing::XS),
                 text("Write Tags").size(typography::SIZE_BODY),
             ]
             .align_y(Alignment::Center)
@@ -619,7 +619,7 @@ fn action_buttons(s: &LoadedState) -> Element<'_, Message> {
             theme::button_ghost
         })
         .on_press_maybe(can_write.then_some(Message::TrackDetailWriteTags)),
-        Space::with_width(Length::Fill),
+        Space::new().width(Length::Fill),
         // Close button
         button(text("Close").size(typography::SIZE_BODY))
             .padding([spacing::SM, spacing::MD])
@@ -644,13 +644,13 @@ fn section_container<'a>(
         column![
             row![
                 icon_sized(icon, typography::SIZE_BODY).color(color::TEXT_SECONDARY),
-                Space::with_width(spacing::XS),
+                Space::new().width(spacing::XS),
                 text(title)
                     .size(typography::SIZE_BODY)
                     .color(color::TEXT_PRIMARY),
             ]
             .align_y(Alignment::Center),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             content.into(),
         ]
         .spacing(spacing::XS),
@@ -705,7 +705,7 @@ fn metadata_row_owned(
 
     row![
         icon_sized(icon, typography::SIZE_SMALL).color(icon_color),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(label)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_MUTED)
@@ -724,12 +724,12 @@ fn metadata_row_owned(
 /// A diff row showing new value from identification
 fn diff_row<'a>(label: &'a str, new_value: Option<&'a str>) -> Element<'a, Message> {
     let Some(value) = new_value else {
-        return Space::with_height(0).into();
+        return Space::new().height(0).into();
     };
 
     row![
         icon_sized(icons::ARROW_ROTATE, typography::SIZE_SMALL).color(color::PRIMARY),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(label)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_MUTED)
@@ -746,12 +746,12 @@ fn diff_row<'a>(label: &'a str, new_value: Option<&'a str>) -> Element<'a, Messa
 /// A diff row showing new value from identification (owned version)
 fn diff_row_owned(label: &'static str, new_value: Option<String>) -> Element<'static, Message> {
     let Some(value) = new_value else {
-        return Space::with_height(0).into();
+        return Space::new().height(0).into();
     };
 
     row![
         icon_sized(icons::ARROW_ROTATE, typography::SIZE_SMALL).color(color::PRIMARY),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(label)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_MUTED)
@@ -768,7 +768,7 @@ fn diff_row_owned(label: &'static str, new_value: Option<String>) -> Element<'st
 /// A row showing a MusicBrainz ID (truncated for display)
 fn mb_id_row<'a>(label: &'a str, id: Option<&'a str>) -> Element<'a, Message> {
     let Some(value) = id else {
-        return Space::with_height(0).into();
+        return Space::new().height(0).into();
     };
 
     // Truncate long UUIDs for display
@@ -779,13 +779,13 @@ fn mb_id_row<'a>(label: &'a str, id: Option<&'a str>) -> Element<'a, Message> {
     };
 
     row![
-        Space::with_width(spacing::MD), // Indent
+        Space::new().width(spacing::MD), // Indent
         text(label)
-            .size(typography::SIZE_SMALL - 2)
+            .size(typography::SIZE_SMALL - 2.0)
             .color(color::TEXT_MUTED)
             .width(Length::Fixed(60.0)),
         text(display_value)
-            .size(typography::SIZE_SMALL - 2)
+            .size(typography::SIZE_SMALL - 2.0)
             .color(color::TEXT_MUTED),
     ]
     .spacing(spacing::XS)

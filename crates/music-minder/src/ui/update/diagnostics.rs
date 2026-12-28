@@ -43,20 +43,7 @@ pub fn handle_diagnostics(s: &mut LoadedState, msg: Message) -> Task<Message> {
             }
         }
         Message::CoverArtResolved(path, result) => {
-            // Only update if this is still the current track
-            if s.cover_art.for_track.as_ref() == Some(&path) {
-                s.cover_art.loading = false;
-                match result {
-                    Ok(cover) => {
-                        s.cover_art.current = Some(cover);
-                        s.cover_art.error = None;
-                    }
-                    Err(e) => {
-                        s.cover_art.current = None;
-                        s.cover_art.error = Some(e);
-                    }
-                }
-            }
+            s.cover_art.resolve(&path, result);
         }
         _ => {}
     }

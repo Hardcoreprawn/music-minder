@@ -31,8 +31,13 @@ pub struct CpuInfo {
 
 impl CpuInfo {
     /// Query CPU information
-    #[cfg(windows)]
     pub fn query() -> Option<Self> {
+        Self::query_with_options(false)
+    }
+
+    /// Query CPU information, optionally skipping the timed CPU usage sample.
+    #[cfg(windows)]
+    pub fn query_with_options(quick: bool) -> Option<Self> {
         // Get processor count
         #[repr(C)]
         struct SystemInfo {
@@ -85,12 +90,13 @@ impl CpuInfo {
             physical_cores,
             max_frequency_mhz,
             current_frequency_mhz: None, // Would need more complex measurement
-            usage_percent: get_cpu_usage(),
+            usage_percent: (!quick).then(get_cpu_usage).flatten(),
         })
     }
 
+    /// Query CPU information, optionally skipping the timed CPU usage sample.
     #[cfg(not(windows))]
-    pub fn query() -> Option<Self> {
+    pub fn query_with_options(_quick: bool) -> Option<Self> {
         None
     }
 
@@ -158,7 +164,7 @@ impl CpuInfo {
                 name: "CPU Usage".to_string(),
                 category: "CPU".to_string(),
                 status,
-                value: format!("{:.1}%", usage),
+                value: format!("{usage:.1}%"),
                 recommendation,
             });
         }
@@ -409,6 +415,6 @@ mod tests {
         assert!(name.is_some());
         let name = name.unwrap();
         assert!(!name.is_empty());
-        println!("Processor: {}", name);
+        println!("Processor: {name}");
     }
 }

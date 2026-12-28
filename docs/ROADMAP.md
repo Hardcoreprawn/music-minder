@@ -24,7 +24,37 @@ What made Winamp special:
 
 ---
 
-## Current Status: v0.1.12 (Phases A, B.0-B.7, C.1 Complete)
+## Current Delivery Checkpoint: v0.1.12 — December 28, 2026
+
+### OneDrive personal library: implemented, compiled and software-tested
+
+- ✅ Final bounded GUI fidelity consumer: persisted requested output, separate
+  active-session display, worker planning through the validated CLI/core API,
+  explicit reload, unity-gain refusal and queue-preserving session changes.
+  No automatic gain jumps, silent fallback or hardware bit-perfect claims.
+  The original modernization/OneDrive/software-fidelity code scope is complete;
+  the manual/native release gates below remain open.
+
+- ✅ Browser PKCE account setup with a user-supplied public client ID, explicit
+  Windows DPAPI/session-only storage, stable folder selection and sync controls.
+- ✅ Combined local/cloud library with typed identities, search, sorting,
+  keyboard selection and guards against unsuitable local-only operations.
+- ✅ Progressive play/queue/seek through the existing cache/player seam, also
+  exposed by `cloud play`; account/source cancellation and stale-start protection.
+- ✅ Native Rust 1.88 affected all-target check and strict Clippy, formatting,
+  updated main binary build, and both `--help` / `cloud play --help` smoke checks.
+- ✅ Focused mocked regressions, including pending-read cancellation measured
+  at 468.4 µs (<1 s assertion versus a 15 s deadline), remote seek/reopen and
+  18 local queue tests. Exact commands/results are in [STATUS.md](STATUS.md).
+- ⏳ Release gates: native visual/accessibility, live Microsoft account/service,
+  audio-device fidelity and remaining native-platform verification. Software
+  integer-policy tests do not establish hardware bit-perfect playback.
+
+Local playback remains independent of cloud accounts. Cloud metadata writes,
+move/delete, mobile and discovery features are outside this delivery.
+See [ONEDRIVE.md](ONEDRIVE.md) for setup, cache and conversion limits.
+
+## Historical Sprint Status: v0.1.12 (Phases A, B.0-B.7, C.1 Complete)
 
 **243 tests passing** | **0 clippy warnings** | **5-crate modular architecture**
 
@@ -166,7 +196,7 @@ Good to have, but not blocking current features
 
 | Phase | Features |
 | ------- | ---------- |
-| **1. Foundation** | Rust 2024, Iced 0.13, SQLite, async runtime |
+| **1. Foundation** | Rust 2024 (MSRV 1.88), Iced 0.14, SQLite, async runtime |
 | **2. Scanning** | Recursive scanner (MP3/FLAC/OGG/WAV/M4A), metadata extraction, virtualized library |
 | **3. Organization** | Pattern-based file moving, preview, undo support |
 | **4. Enrichment** | AcoustID fingerprinting, MusicBrainz lookup, Cover Art Archive |

@@ -6,50 +6,34 @@ use iced::Task;
 
 use super::super::messages::Message;
 use super::super::state::{LoadedState, SortColumn};
-use crate::ui::views::helpers::{format_from_path, is_lossless};
+use crate::ui::views::helpers::{LIBRARY_SCROLL_ID, format_from_path, is_lossless};
 
 /// Handle search and filter messages
 pub fn handle_search_filter(s: &mut LoadedState, message: Message) -> Task<Message> {
+    let reset_scroll = matches!(
+        message,
+        Message::SearchQueryChanged(_)
+            | Message::SortByColumn(_)
+            | Message::FilterByFormat(_)
+            | Message::FilterByLossless(_)
+            | Message::ClearFilters
+    );
+    if reset_scroll {
+        s.scroll_offset = 0.0;
+    }
     match message {
         Message::SearchQueryChanged(query) => {
             s.search_query = query;
             apply_filters_and_sort(s);
         }
         Message::SortByColumn(col) => {
-            let needs_reload = {
-                let old_col = s.sort_column;
-                let old_asc = s.sort_ascending;
-
-                if s.sort_column == col {
-                    // Toggle sort direction if clicking same column
-                    s.sort_ascending = !s.sort_ascending;
-                } else {
-                    s.sort_column = col;
-                    s.sort_ascending = true;
-                }
-
-                // Check if we need to reload from database
-                // Reload if: no search/filters active AND sorting changes
-                let has_filters = !s.search_query.is_empty()
-                    || s.filter_format.is_some()
-                    || s.filter_lossless.is_some();
-
-                !has_filters && (old_col != s.sort_column || old_asc != s.sort_ascending)
-            };
-
-            if needs_reload {
-                // Reload tracks from database with new sort order
-                s.tracks_loading = true;
-                s.status_message = "Resorting library...".to_string();
-                return super::load_tracks_initial_sorted_task(
-                    s.pool.clone(),
-                    s.sort_column,
-                    s.sort_ascending,
-                );
+            if s.sort_column == col {
+                s.sort_ascending = !s.sort_ascending;
             } else {
-                // Apply in-memory sorting for filtered results
-                apply_filters_and_sort(s);
+                s.sort_column = col;
+                s.sort_ascending = true;
             }
+            apply_filters_and_sort(s);
         }
         Message::FilterByFormat(format) => {
             s.filter_format = format;
@@ -63,23 +47,27 @@ pub fn handle_search_filter(s: &mut LoadedState, message: Message) -> Task<Messa
             s.search_query.clear();
             s.filter_format = None;
             s.filter_lossless = None;
-            s.filtered_indices.clear();
-            // Reload tracks from database with current sort
-            s.tracks_loading = true;
-            s.status_message = "Loading library...".to_string();
-            return super::load_tracks_initial_sorted_task(
-                s.pool.clone(),
-                s.sort_column,
-                s.sort_ascending,
-            );
+            apply_filters_and_sort(s);
         }
         _ => {}
     }
-    Task::none()
+    if reset_scroll {
+        reset_library_scroll()
+    } else {
+        Task::none()
+    }
 }
 
-/// Apply all active filters and sorting to create filtered_indices
+fn reset_library_scroll() -> Task<Message> {
+    iced::widget::operation::scroll_to(
+        LIBRARY_SCROLL_ID,
+        iced::widget::operation::AbsoluteOffset { x: 0.0, y: 0.0 },
+    )
+}
+
+/// Rebuild the combined display and local enrichment index for active filters.
 fn apply_filters_and_sort(s: &mut LoadedState) {
+    super::super::cloud::rebuild_library(s);
     let query = s.search_query.to_lowercase();
     let has_search = !query.is_empty();
     let has_format = s.filter_format.is_some();
@@ -103,14 +91,18 @@ fn apply_filters_and_sort(s: &mut LoadedState) {
         .iter()
         .enumerate()
         .filter(|(_, track)| {
-            // Search filter
-            if has_search {
-                let title_match = track.title.to_lowercase().contains(&query);
-                let artist_match = track.artist_name.to_lowercase().contains(&query);
-                let album_match = track.album_name.to_lowercase().contains(&query);
-                if !title_match && !artist_match && !album_match {
-                    return false;
-                }
+            if has_search
+                && !matches_search_fields(
+                    &query,
+                    &[
+                        &track.title,
+                        &track.artist_name,
+                        &track.album_name,
+                        &track.path,
+                    ],
+                )
+            {
+                return false;
             }
 
             // Format filter
@@ -171,4 +163,33 @@ fn apply_filters_and_sort(s: &mut LoadedState) {
 
     // Reset scroll position when filters change
     s.scroll_offset = 0.0;
+}
+
+fn matches_search_fields(query: &str, fields: &[&str]) -> bool {
+    fields
+        .iter()
+        .any(|field| field.to_lowercase().contains(query))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_search_fields;
+
+    #[test]
+    fn local_search_matches_tag_and_file_location_aliases_case_insensitively() {
+        let fields = [
+            "Midnight Signal",
+            "The Example Artist",
+            "Night Drive",
+            "D:\\Music\\Night Drive\\01 - Midnight Signal.flac",
+        ];
+
+        assert!(matches_search_fields("example artist", &fields));
+        assert!(matches_search_fields(
+            &"NIGHT DRIVE".to_lowercase(),
+            &fields
+        ));
+        assert!(matches_search_fields("midnight signal.flac", &fields));
+        assert!(!matches_search_fields("unrelated", &fields));
+    }
 }

@@ -24,35 +24,50 @@ pub fn library_pane(s: &LoadedState) -> Element<'_, Message> {
     let scan_path = s.scan_path.display().to_string();
 
     // Calculate filtered vs total counts
-    let (filtered_count, total_count) =
-        if s.filtered_indices.is_empty() && s.search_query.is_empty() {
-            (s.tracks.len(), s.tracks.len())
+    let total_count = s.tracks.len()
+        + if s.cloud.local_only {
+            0
         } else {
-            (s.filtered_indices.len(), s.tracks.len())
+            s.cloud.tracks.len()
         };
+    let filtered_count = s.library_entries.len();
 
     column![
         // Header row with title
         text("Library")
             .size(typography::SIZE_TITLE)
             .color(color::TEXT_PRIMARY),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Scan controls
         scan_controls(s, scan_path),
+        row![
+            button(if s.cloud.local_only {
+                "Show local + OneDrive"
+            } else {
+                "Local files only"
+            })
+            .on_press(Message::Cloud(crate::ui::cloud::CloudMessage::LocalOnly(
+                !s.cloud.local_only
+            ))),
+            button("OneDrive settings")
+                .on_press(Message::SwitchPane(crate::ui::state::ActivePane::Settings)),
+            text(&s.cloud.status).size(12),
+        ]
+        .spacing(8),
         // Scan progress indicator (only shown when scanning)
         scan_progress(s),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Search and filters section
         search::search_and_filters(s),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         // Track count and sort controls
         search::track_count_and_sort(s, filtered_count, total_count),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         // Track table header
         track_list::track_table_header(s),
         // Track list
         track_list::track_list(s),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Collapsible Organize section
         organize::organize_section_collapsible(s),
     ]
@@ -76,12 +91,12 @@ fn scan_controls(state: &LoadedState, path_display: String) -> Element<'_, Messa
             .padding(spacing::SM)
             .width(Length::Fill)
             .style(theme::text_input_style),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         button(text("Browse").size(typography::SIZE_SMALL))
             .on_press(Message::PickPath)
             .padding([spacing::SM, spacing::MD])
             .style(theme::button_secondary),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         button(text(label).size(typography::SIZE_SMALL))
             .on_press(msg)
             .padding([spacing::SM, spacing::MD])
@@ -96,7 +111,7 @@ fn scan_progress(state: &LoadedState) -> Element<'_, Message> {
     use super::loading::LoadingContext;
 
     if !state.is_scanning {
-        return Space::with_height(0).into();
+        return Space::new().height(0).into();
     }
 
     // Animated spinner character
@@ -122,7 +137,7 @@ fn scan_progress(state: &LoadedState) -> Element<'_, Message> {
             )
             .width(Length::Fixed(20.0))
             .center_x(Length::Fixed(20.0)),
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             // Progress count with fun message
             text(progress_text)
                 .size(typography::SIZE_BODY)

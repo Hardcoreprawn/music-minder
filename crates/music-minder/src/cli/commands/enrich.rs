@@ -35,7 +35,7 @@ pub fn cmd_identify(
             std::process::exit(1);
         }
 
-        println!("Identifying: {:?}", path);
+        println!("Identifying: {path:?}");
         println!();
 
         let config = enrichment::EnrichmentConfig {
@@ -51,30 +51,27 @@ pub fn cmd_identify(
                 println!("✓ Match found! (confidence: {:.0}%)", result.score * 100.0);
                 println!();
                 if let Some(title) = &result.track.title {
-                    println!("  Title:  {}", title);
+                    println!("  Title:  {title}");
                 }
                 if let Some(artist) = &result.track.artist {
-                    println!("  Artist: {}", artist);
+                    println!("  Artist: {artist}");
                 }
                 if let Some(album) = &result.track.album {
-                    println!("  Album:  {}", album);
+                    println!("  Album:  {album}");
                 }
                 if let Some(track_num) = result.track.track_number {
                     if let Some(total) = result.track.total_tracks {
-                        println!("  Track:  {}/{}", track_num, total);
+                        println!("  Track:  {track_num}/{total}");
                     } else {
-                        println!("  Track:  {}", track_num);
+                        println!("  Track:  {track_num}");
                     }
                 }
                 if let Some(year) = result.track.year {
-                    println!("  Year:   {}", year);
+                    println!("  Year:   {year}");
                 }
                 if let Some(ref recording_id) = result.track.recording_id {
                     println!();
-                    println!(
-                        "  MusicBrainz: https://musicbrainz.org/recording/{}",
-                        recording_id
-                    );
+                    println!("  MusicBrainz: https://musicbrainz.org/recording/{recording_id}");
                 }
 
                 // Write tags if requested
@@ -95,7 +92,7 @@ pub fn cmd_identify(
                             }
                         }
                         Err(e) => {
-                            eprintln!("✗ Failed to write tags: {}", e);
+                            eprintln!("✗ Failed to write tags: {e}");
                         }
                     }
                 }
@@ -105,7 +102,7 @@ pub fn cmd_identify(
                 println!("  The audio may not be in the AcoustID database.");
             }
             Err(e) => {
-                eprintln!("Error: {}", e);
+                eprintln!("Error: {e}");
                 eprintln!();
                 eprintln!("Category: {}", e.category_label());
                 eprintln!("Guidance: {}", e.guidance());
@@ -122,7 +119,7 @@ pub fn cmd_check_tools() -> anyhow::Result<()> {
 
     // Check fpcalc
     if let Some(version) = enrichment::fingerprint::get_fpcalc_version() {
-        println!("✓ fpcalc: {}", version);
+        println!("✓ fpcalc: {version}");
     } else {
         println!("✗ fpcalc: NOT FOUND");
         print_fpcalc_install_instructions();
@@ -173,7 +170,7 @@ pub fn cmd_write_tags(
                 if preview_result.changes.is_empty() {
                     println!("No changes would be made.");
                 } else {
-                    println!("Preview of changes to {:?}:\n", path);
+                    println!("Preview of changes to {path:?}:\n");
                     for change in &preview_result.changes {
                         if change.current_value.is_empty() {
                             println!("  {} : (empty) → {}", change.field, change.new_value);
@@ -188,21 +185,21 @@ pub fn cmd_write_tags(
                 }
             }
             Err(e) => {
-                eprintln!("Error: {}", e);
+                eprintln!("Error: {e}");
                 std::process::exit(1);
             }
         }
     } else {
         match metadata::write(path, &identified, &options) {
             Ok(result) => {
-                println!("✓ Tags written to {:?}", path);
+                println!("✓ Tags written to {path:?}");
                 println!("  {} fields updated", result.fields_updated);
                 if !result.fields_skipped.is_empty() {
                     println!("  Skipped: {}", result.fields_skipped.join(", "));
                 }
             }
             Err(e) => {
-                eprintln!("Error writing tags: {}", e);
+                eprintln!("Error writing tags: {e}");
                 std::process::exit(1);
             }
         }
@@ -229,6 +226,7 @@ pub fn cmd_enrich(
     dry_run: bool,
     pool: Option<sqlx::SqlitePool>,
 ) -> anyhow::Result<()> {
+    let files = collect_audio_files(path, recursive)?;
     let api_key = match api_key {
         Some(key) => key.to_string(),
         None => {
@@ -246,9 +244,6 @@ pub fn cmd_enrich(
     }
 
     rt.block_on(async {
-        // Collect files to process
-        let files = collect_audio_files(path, recursive);
-
         if files.is_empty() {
             println!("No audio files found.");
             return;
@@ -291,7 +286,7 @@ pub fn cmd_enrich(
         // Calculate and show throughput
         if success_count > 0 {
             let per_file = elapsed.as_secs_f64() / success_count as f64;
-            println!("Average: {:.1}s per file", per_file);
+            println!("Average: {per_file:.1}s per file");
         }
 
         // Show health summary if tracking
@@ -366,7 +361,7 @@ async fn enrich_batch_parallel(
         match result {
             Ok(identification) => {
                 let album = identification.track.album.as_deref().unwrap_or("?");
-                print!("✓ {} ", album);
+                print!("✓ {album} ");
 
                 // Track health: OK
                 if let Some(p) = pool {
@@ -389,7 +384,7 @@ async fn enrich_batch_parallel(
                             println!("({} tags written)", write_result.fields_updated);
                         }
                         Err(e) => {
-                            println!("(write failed: {})", e);
+                            println!("(write failed: {e})");
                         }
                     }
                 } else if write_tags && dry_run {
@@ -410,7 +405,7 @@ async fn enrich_batch_parallel(
                 skip_count += 1;
             }
             Err(e) => {
-                println!("✗ Error: {}", e);
+                println!("✗ Error: {e}");
                 // Track health: Error
                 if let Some(p) = pool {
                     let error_type = if e.to_string().contains("fingerprint") {

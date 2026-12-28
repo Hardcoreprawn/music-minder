@@ -32,10 +32,10 @@ pub fn about_section() -> Element<'static, Message> {
 
     column![
         section_header(icons::CIRCLE_INFO, "About"),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         // App name and version
         app_info_card(tagline),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Credits
         credits_section(),
     ]
@@ -50,19 +50,19 @@ fn app_info_card(tagline: &str) -> Element<'_, Message> {
             // App icon and name
             row![
                 icon_sized(icons::MUSIC, 32).color(color::PRIMARY),
-                Space::with_width(spacing::MD),
+                Space::new().width(spacing::MD),
                 column![
                     text("Music Minder")
                         .size(typography::SIZE_TITLE)
                         .color(color::TEXT_PRIMARY),
-                    text(format!("Version {}", VERSION))
+                    text(format!("Version {VERSION}"))
                         .size(typography::SIZE_SMALL)
                         .color(color::TEXT_MUTED),
                 ]
                 .spacing(2),
             ]
             .align_y(Alignment::Center),
-            Space::with_height(spacing::MD),
+            Space::new().height(spacing::MD),
             // Tagline
             container(
                 text(tagline)
@@ -103,7 +103,7 @@ fn credits_section() -> Element<'static, Message> {
         text("Built With")
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_MUTED),
-        Space::with_height(spacing::XS),
+        Space::new().height(spacing::XS),
         credit_row(icons::GEAR, "Iced", "Cross-platform GUI framework"),
         credit_row(icons::MUSIC, "Symphonia", "Pure Rust audio decoding"),
         credit_row(icons::WAND, "AcoustID", "Audio fingerprinting"),
@@ -117,15 +117,15 @@ fn credits_section() -> Element<'static, Message> {
 fn credit_row<'a>(icon: char, name: &'a str, desc: &'a str) -> Element<'a, Message> {
     row![
         icon_sized(icon, typography::SIZE_SMALL).color(color::TEXT_MUTED),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         text(name)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_PRIMARY),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text("—")
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_MUTED),
-        Space::with_width(spacing::XS),
+        Space::new().width(spacing::XS),
         text(desc)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_SECONDARY),

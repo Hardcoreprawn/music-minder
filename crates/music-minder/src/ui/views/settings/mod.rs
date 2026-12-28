@@ -34,12 +34,14 @@ pub fn settings_pane(s: &LoadedState) -> Element<'_, Message> {
         text("Settings")
             .size(typography::SIZE_TITLE)
             .color(color::TEXT_PRIMARY),
-        Space::with_height(spacing::LG),
+        Space::new().height(spacing::LG),
         // Audio section
         audio_section(s),
         section_divider(),
         // Library section
         library_section(s),
+        section_divider(),
+        crate::ui::views::onedrive_settings(s),
         section_divider(),
         // Enrichment section
         enrichment_section(s),
@@ -58,13 +60,13 @@ pub fn settings_pane(s: &LoadedState) -> Element<'_, Message> {
 
 /// Visual divider between sections
 fn section_divider() -> Element<'static, Message> {
-    container(Space::with_height(1))
+    container(Space::new().height(1))
         .width(iced::Length::Fill)
         .style(|_theme| container::Style {
             background: Some(color::BORDER.into()),
             ..Default::default()
         })
-        .padding([spacing::MD, 0])
+        .padding([spacing::MD, 0.0])
         .into()
 }
 
@@ -72,7 +74,7 @@ fn section_divider() -> Element<'static, Message> {
 pub fn section_header(icon: char, title: &str) -> Element<'_, Message> {
     row![
         icon_sized(icon, typography::SIZE_HEADING).color(color::TEXT_SECONDARY),
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         text(title)
             .size(typography::SIZE_HEADING)
             .color(color::TEXT_PRIMARY),

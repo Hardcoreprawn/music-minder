@@ -218,9 +218,13 @@ unsafe fn apply_volume_avx2(samples: &mut [f32], volume: f32) {
 ///
 /// The output slice must be the same length as the input. Each f32 in [-1.0, 1.0]
 /// is converted to i16 in [-32768, 32767] with volume applied.
+/// Uses the PCM normalization scale 32768, saturation and truncation toward zero.
+/// At unity gain every normalized i16 sample round-trips exactly, including MIN.
+/// NaN samples are silence; infinities saturate.
 #[inline]
 pub fn f32_to_i16_with_volume(input: &[f32], output: &mut [i16], volume: f32) {
     debug_assert_eq!(input.len(), output.len());
+    let volume = if volume.is_finite() { volume } else { 0.0 };
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
@@ -243,7 +247,7 @@ pub fn f32_to_i16_with_volume(input: &[f32], output: &mut [i16], volume: f32) {
 /// ensuring the benchmark honestly compares scalar vs explicit SIMD.
 #[inline(never)]
 fn f32_to_i16_scalar(input: &[f32], output: &mut [i16], volume: f32) {
-    let scale = volume * 32767.0;
+    let scale = volume * 32768.0;
     for (inp, out) in input.iter().zip(output.iter_mut()) {
         *out = (*inp * scale).clamp(-32768.0, 32767.0) as i16;
     }
@@ -258,7 +262,7 @@ unsafe fn f32_to_i16_sse41(input: &[f32], output: &mut [i16], volume: f32) {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
-    let scale = _mm_set1_ps(volume * 32767.0);
+    let scale = _mm_set1_ps(volume * 32768.0);
     let min_val = _mm_set1_ps(-32768.0);
     let max_val = _mm_set1_ps(32767.0);
 
@@ -274,10 +278,11 @@ unsafe fn f32_to_i16_sse41(input: &[f32], output: &mut [i16], volume: f32) {
 
             // Scale and clamp
             let scaled = _mm_mul_ps(data, scale);
+            let scaled = _mm_and_ps(scaled, _mm_cmpord_ps(scaled, scaled));
             let clamped = _mm_min_ps(_mm_max_ps(scaled, min_val), max_val);
 
             // Convert to i32
-            let as_i32 = _mm_cvtps_epi32(clamped);
+            let as_i32 = _mm_cvttps_epi32(clamped);
 
             // Pack i32 to i16 (we need two __m128i for this, so handle 4 at a time)
             // _mm_packs_epi32 saturates, which is what we want
@@ -291,7 +296,7 @@ unsafe fn f32_to_i16_sse41(input: &[f32], output: &mut [i16], volume: f32) {
     }
 
     // Handle remainder
-    let scale_f = volume * 32767.0;
+    let scale_f = volume * 32768.0;
     while i < len {
         output[i] = (input[i] * scale_f).clamp(-32768.0, 32767.0) as i16;
         i += 1;
@@ -307,7 +312,7 @@ unsafe fn f32_to_i16_avx2(input: &[f32], output: &mut [i16], volume: f32) {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
-    let scale = _mm256_set1_ps(volume * 32767.0);
+    let scale = _mm256_set1_ps(volume * 32768.0);
     let min_val = _mm256_set1_ps(-32768.0);
     let max_val = _mm256_set1_ps(32767.0);
 
@@ -323,10 +328,11 @@ unsafe fn f32_to_i16_avx2(input: &[f32], output: &mut [i16], volume: f32) {
 
             // Scale and clamp
             let scaled = _mm256_mul_ps(data, scale);
+            let scaled = _mm256_and_ps(scaled, _mm256_cmp_ps::<_CMP_ORD_Q>(scaled, scaled));
             let clamped = _mm256_min_ps(_mm256_max_ps(scaled, min_val), max_val);
 
             // Convert to i32 (8 values)
-            let as_i32 = _mm256_cvtps_epi32(clamped);
+            let as_i32 = _mm256_cvttps_epi32(clamped);
 
             // Extract the two 128-bit halves
             let lo = _mm256_castsi256_si128(as_i32);
@@ -342,7 +348,7 @@ unsafe fn f32_to_i16_avx2(input: &[f32], output: &mut [i16], volume: f32) {
     }
 
     // Handle remainder with scalar
-    let scale_f = volume * 32767.0;
+    let scale_f = volume * 32768.0;
     while i < len {
         output[i] = (input[i] * scale_f).clamp(-32768.0, 32767.0) as i16;
         i += 1;
@@ -583,7 +589,7 @@ mod tests {
         let level = detect_simd_level();
         // On most modern CPUs, we should have at least SSE4.1
         // But don't fail on older hardware
-        println!("Detected SIMD level: {:?}", level);
+        println!("Detected SIMD level: {level:?}");
     }
 
     #[test]
@@ -621,11 +627,7 @@ mod tests {
                 let expected = o * 0.5;
                 assert!(
                     (s - expected).abs() < 1e-6,
-                    "Mismatch at index {} for size {}: {} vs {}",
-                    i,
-                    size,
-                    s,
-                    expected
+                    "Mismatch at index {i} for size {size}: {s} vs {expected}"
                 );
             }
         }
@@ -638,10 +640,50 @@ mod tests {
         f32_to_i16_scalar(&input, &mut output, 1.0);
 
         assert_eq!(output[0], 0);
-        assert_eq!(output[1], 16383); // 0.5 * 32767
-        assert_eq!(output[2], -16383);
+        assert_eq!(output[1], 16384);
+        assert_eq!(output[2], -16384);
         assert_eq!(output[3], 32767);
-        assert_eq!(output[4], -32767);
+        assert_eq!(output[4], -32768);
+    }
+
+    #[test]
+    fn normalized_i16_roundtrips_every_value_including_extrema_and_simd_tails() {
+        let integers: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+        let normalized: Vec<f32> = integers
+            .iter()
+            .map(|sample| f32::from(*sample) / 32768.0)
+            .collect();
+        for count in [1, 7, 8, 9, integers.len() - 1, integers.len()] {
+            let mut output = vec![0; count];
+            f32_to_i16_with_volume(&normalized[..count], &mut output, 1.0);
+            assert_eq!(output, integers[..count]);
+        }
+    }
+
+    #[test]
+    fn i16_conversion_nonfinite_and_fractional_samples_match_scalar_for_all_lanes() {
+        let input: Vec<f32> = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.50001,
+            -0.50001,
+            0.0,
+            1.0,
+            -1.0,
+        ]
+        .into_iter()
+        .cycle()
+        .take(19)
+        .collect();
+        let mut expected = vec![0; input.len()];
+        f32_to_i16_scalar(&input, &mut expected, 1.0);
+        let mut output = vec![0; input.len()];
+        f32_to_i16_with_volume(&input, &mut output, 1.0);
+        assert_eq!(output, expected);
+        assert_eq!(output[..3], [0, i16::MAX, i16::MIN]);
+        f32_to_i16_with_volume(&input, &mut output, f32::NAN);
+        assert!(output.iter().all(|sample| *sample == 0));
     }
 
     #[test]
@@ -650,11 +692,10 @@ mod tests {
         let mut output = vec![0i16; input.len()];
         f32_to_i16_with_volume(&input, &mut output, 0.5);
 
-        // At 50% volume: 1.0 -> 0.5 -> 16383
-        assert_eq!(output[0], 16383);
-        assert_eq!(output[1], -16383);
-        assert_eq!(output[2], 8191); // 0.5 * 0.5 * 32767
-        assert_eq!(output[3], -8191);
+        assert_eq!(output[0], 16384);
+        assert_eq!(output[1], -16384);
+        assert_eq!(output[2], 8192);
+        assert_eq!(output[3], -8192);
     }
 
     #[test]
@@ -688,11 +729,7 @@ mod tests {
             for (i, (&actual, &exp)) in output.iter().zip(expected.iter()).enumerate() {
                 assert!(
                     (actual as i32 - exp as i32).abs() <= 1,
-                    "Mismatch for size {} at index {}: got {}, expected {}",
-                    size,
-                    i,
-                    actual,
-                    exp
+                    "Mismatch for size {size} at index {i}: got {actual}, expected {exp}"
                 );
             }
         }
@@ -718,10 +755,7 @@ mod tests {
         for (i, (s, d)) in scalar.iter().zip(simd.iter()).enumerate() {
             assert!(
                 (s - d).abs() < 1e-6,
-                "SIMD mismatch at {}: scalar={}, simd={}",
-                i,
-                s,
-                d
+                "SIMD mismatch at {i}: scalar={s}, simd={d}"
             );
         }
     }
@@ -747,10 +781,7 @@ mod tests {
             // Allow ±1 difference due to rounding
             assert!(
                 (s - d).abs() <= 1,
-                "f32→i16 mismatch at {}: scalar={}, simd={}",
-                i,
-                s,
-                d
+                "f32→i16 mismatch at {i}: scalar={s}, simd={d}"
             );
         }
     }

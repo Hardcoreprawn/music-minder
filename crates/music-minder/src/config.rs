@@ -26,6 +26,19 @@ pub struct Config {
 
     /// Library settings
     pub library: LibraryConfig,
+
+    /// Public OneDrive application configuration; never contains tokens.
+    pub onedrive: OneDriveSettings,
+}
+
+/// Personal-account public client configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OneDriveSettings {
+    /// Publisher-provided Microsoft public application ID, not a user's account ID.
+    pub client_id: String,
+    /// Explicitly opt out of protected persistent credentials.
+    pub session_only: bool,
 }
 
 /// API credentials
@@ -60,6 +73,8 @@ impl Default for AppearanceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioConfig {
+    /// Requested software output policy, applied only on deliberate source reload.
+    pub output: crate::playback::OutputPreference,
     /// Selected output device name (empty = system default)
     pub output_device: String,
 
@@ -73,6 +88,7 @@ pub struct AudioConfig {
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
+            output: Default::default(),
             output_device: String::new(),
             visualization_mode: "spectrum".to_string(),
             volume: 1.0,
@@ -111,6 +127,21 @@ impl Default for LibraryConfig {
 // ============================================================================
 // Config File Operations
 // ============================================================================
+
+/// Database URL shared by the GUI and commands without an explicit `--db`.
+///
+/// Preserve the historical working-directory default. An absolute
+/// `MUSIC_MINDER_DB` path opts into a shared location without moving old databases.
+pub fn database_url() -> String {
+    database_url_for_path(std::env::var_os("MUSIC_MINDER_DB").as_deref())
+}
+
+fn database_url_for_path(path: Option<&std::ffi::OsStr>) -> String {
+    let path = path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("music_minder.db"));
+    format!("sqlite:{}", path.display())
+}
 
 /// Get the config directory path
 pub fn config_dir() -> Option<PathBuf> {
@@ -222,6 +253,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn database_location_preserves_legacy_default_and_accepts_shared_override() {
+        assert_eq!(database_url_for_path(None), "sqlite:music_minder.db");
+        let path = std::env::current_dir().unwrap().join("existing-library.db");
+        assert_eq!(
+            database_url_for_path(Some(path.as_os_str())),
+            format!("sqlite:{}", path.display())
+        );
+    }
+
+    #[test]
     fn test_default_config_serializes() {
         let config = Config::default();
         let toml = toml::to_string_pretty(&config).unwrap();
@@ -229,6 +270,7 @@ mod tests {
         assert!(toml.contains("[appearance]"));
         assert!(toml.contains("[audio]"));
         assert!(toml.contains("[library]"));
+        assert!(toml.contains("[onedrive]"));
     }
 
     #[test]
@@ -236,7 +278,10 @@ mod tests {
         let mut config = Config::default();
         config.credentials.acoustid_api_key = Some("test-key-123".to_string());
         config.audio.volume = 0.75;
+        config.audio.output = crate::playback::OutputPreference::PreserveInteger;
         config.library.paths.push(PathBuf::from("/music"));
+        config.onedrive.client_id = "public-client-id".into();
+        config.onedrive.session_only = true;
 
         let toml = toml::to_string_pretty(&config).unwrap();
         let parsed: Config = toml::from_str(&toml).unwrap();
@@ -246,7 +291,13 @@ mod tests {
             Some("test-key-123".to_string())
         );
         assert_eq!(parsed.audio.volume, 0.75);
+        assert_eq!(
+            parsed.audio.output,
+            crate::playback::OutputPreference::PreserveInteger
+        );
         assert_eq!(parsed.library.paths, vec![PathBuf::from("/music")]);
+        assert_eq!(parsed.onedrive.client_id, "public-client-id");
+        assert!(parsed.onedrive.session_only);
     }
 
     #[test]
@@ -267,6 +318,12 @@ acoustid_api_key = "my-key"
         // Other fields use defaults
         assert_eq!(config.appearance.theme, "dark");
         assert_eq!(config.audio.volume, 1.0);
+        assert_eq!(
+            config.audio.output,
+            crate::playback::OutputPreference::DeviceDefault
+        );
         assert!(config.library.paths.is_empty());
+        assert!(config.onedrive.client_id.is_empty());
+        assert!(!config.onedrive.session_only);
     }
 }

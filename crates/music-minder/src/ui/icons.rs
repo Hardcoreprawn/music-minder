@@ -321,6 +321,6 @@ pub fn icon(c: char) -> Text<'static> {
 }
 
 /// Create an icon text element with specific size
-pub fn icon_sized(c: char, size: u16) -> Text<'static> {
+pub fn icon_sized(c: char, size: impl Into<iced::Pixels>) -> Text<'static> {
     Text::new(c.to_string()).font(ICON_FONT).size(size)
 }

@@ -82,34 +82,34 @@ pub fn enrich_pane(s: &LoadedState) -> Element<'_, Message> {
     let progress = if enrich.is_identifying || !enrich.results.is_empty() {
         progress_section(enrich, s.animation_tick)
     } else {
-        Space::new(0, 0).into()
+        Space::new().width(0).height(0).into()
     };
 
     // Results section
     let results = if !enrich.results.is_empty() {
         results_section(enrich)
     } else {
-        Space::new(0, 0).into()
+        Space::new().width(0).height(0).into()
     };
 
     // Batch actions (visible when we have confirmed results or retriable failures)
     let batch_actions = if enrich.has_confirmed_results() || enrich.has_retriable_failures() {
         batch_actions_section(enrich)
     } else {
-        Space::new(0, 0).into()
+        Space::new().width(0).height(0).into()
     };
 
     column![
         header,
-        Space::with_height(spacing::LG),
+        Space::new().height(spacing::LG),
         status,
-        Space::with_height(spacing::LG),
+        Space::new().height(spacing::LG),
         selection,
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         options,
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         identify_btn,
-        Space::with_height(spacing::LG),
+        Space::new().height(spacing::LG),
         progress,
         results,
         batch_actions,
@@ -122,11 +122,13 @@ pub fn enrich_pane(s: &LoadedState) -> Element<'_, Message> {
 
 /// Options section - fill-only, cover art toggles
 fn options_section(enrich: &crate::ui::state::EnrichmentPaneState) -> Element<'_, Message> {
-    let fill_only_checkbox = checkbox("Fill missing only (safe)", enrich.fill_only)
+    let fill_only_checkbox = checkbox(enrich.fill_only)
+        .label("Fill missing only (safe)")
         .text_size(typography::SIZE_BODY)
         .on_toggle(Message::EnrichFillOnlyToggled);
 
-    let cover_art_checkbox = checkbox("Fetch cover art", enrich.fetch_cover_art)
+    let cover_art_checkbox = checkbox(enrich.fetch_cover_art)
+        .label("Fetch cover art")
         .text_size(typography::SIZE_BODY)
         .on_toggle(Message::EnrichFetchCoverArtToggled);
 
@@ -135,7 +137,7 @@ fn options_section(enrich: &crate::ui::state::EnrichmentPaneState) -> Element<'_
             text("OPTIONS")
                 .size(typography::SIZE_TINY)
                 .color(color::TEXT_MUTED),
-            Space::with_height(spacing::SM),
+            Space::new().height(spacing::SM),
             fill_only_checkbox,
             cover_art_checkbox,
         ]
@@ -173,9 +175,9 @@ fn progress_section(
     // Use fun message if still identifying, otherwise show completion
     let progress_text = if enrich.is_identifying {
         let fun_msg = LoadingContext::Identifying.message_for_tick(tick);
-        format!("{} ({}/{})", fun_msg, completed, total)
+        format!("{fun_msg} ({completed}/{total})")
     } else {
-        format!("Complete: {}/{}", completed, total)
+        format!("Complete: {completed}/{total}")
     };
 
     // Simple progress bar using containers
@@ -183,15 +185,18 @@ fn progress_section(
     let filled_width = bar_width * progress_pct;
 
     let progress_bar = container(
-        container(Space::new(Length::Fixed(filled_width), Length::Fixed(8.0))).style(|_| {
-            container::Style {
-                background: Some(iced::Background::Color(color::PRIMARY)),
-                border: iced::Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
+        container(
+            Space::new()
+                .width(Length::Fixed(filled_width))
+                .height(Length::Fixed(8.0)),
+        )
+        .style(|_| container::Style {
+            background: Some(iced::Background::Color(color::PRIMARY)),
+            border: iced::Border {
+                radius: 4.0.into(),
                 ..Default::default()
-            }
+            },
+            ..Default::default()
         }),
     )
     .width(Length::Fixed(bar_width))
@@ -209,11 +214,11 @@ fn progress_section(
         text(progress_text)
             .size(typography::SIZE_SMALL)
             .color(color::TEXT_MUTED),
-        Space::with_width(spacing::MD),
+        Space::new().width(spacing::MD),
         progress_bar,
     ]
     .align_y(iced::Alignment::Center)
-    .padding([spacing::SM, 0])
+    .padding([spacing::SM, 0.0])
     .into()
 }
 
@@ -243,7 +248,7 @@ fn batch_actions_section(enrich: &crate::ui::state::EnrichmentPaneState) -> Elem
         let retry_btn = button(
             row![
                 icon_sized(icons::ARROW_ROTATE, typography::SIZE_BODY).color(color::TEXT_INVERSE),
-                text(format!("Retry Failed ({})", retry_count)).color(color::TEXT_INVERSE),
+                text(format!("Retry Failed ({retry_count})")).color(color::TEXT_INVERSE),
             ]
             .spacing(spacing::SM)
             .align_y(iced::Alignment::Center),
@@ -253,7 +258,7 @@ fn batch_actions_section(enrich: &crate::ui::state::EnrichmentPaneState) -> Elem
         .on_press(Message::EnrichRetryFailed);
 
         if !action_buttons.is_empty() {
-            action_buttons.push(Space::with_width(spacing::MD).into());
+            action_buttons.push(Space::new().width(spacing::MD).into());
         }
         action_buttons.push(retry_btn.into());
     }
@@ -273,12 +278,12 @@ fn batch_actions_section(enrich: &crate::ui::state::EnrichmentPaneState) -> Elem
         .on_press(Message::EnrichExportReport);
 
         if !action_buttons.is_empty() {
-            action_buttons.push(Space::with_width(spacing::MD).into());
+            action_buttons.push(Space::new().width(spacing::MD).into());
         }
         action_buttons.push(export_btn.into());
     }
 
     container(row(action_buttons).align_y(iced::Alignment::Center))
-        .padding([spacing::LG, 0])
+        .padding([spacing::LG, 0.0])
         .into()
 }

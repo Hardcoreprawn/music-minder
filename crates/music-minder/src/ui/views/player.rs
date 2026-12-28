@@ -1,6 +1,8 @@
 //! Player controls and related UI components.
 
-use iced::widget::{Space, button, column, container, image, pick_list, row, slider, text};
+use iced::widget::{
+    Space, button, column, container, image, pick_list, row, slider, text, tooltip,
+};
 use iced::{Border, Element, Length};
 
 use crate::player::{PlaybackStatus, format_duration_secs};
@@ -21,10 +23,10 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
     // =========================================================================
 
     // Mini cover art (48x48) with rounded corners and proper clipping
-    let cover_size = layout::COVER_ART_SMALL as f32;
+    let cover_size = layout::COVER_ART_SMALL;
     let cover_widget: Element<Message> = if let Some(ref cover) = s.cover_art.current {
         container(
-            image(image::Handle::from_bytes(cover.data.clone()))
+            image(cover.handle.clone())
                 .width(Length::Fixed(cover_size))
                 .height(Length::Fixed(cover_size))
                 .content_fit(iced::ContentFit::Cover),
@@ -64,7 +66,7 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
     let (title, artist_album) =
         if let Some((track_title, artist, album)) = s.current_track_display() {
             let artist_album_str = if !album.is_empty() {
-                format!("{} • {}", artist, album)
+                format!("{artist} • {album}")
             } else if !artist.is_empty() {
                 artist
             } else {
@@ -78,25 +80,42 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
     let track_info_col = column![
         text(title)
             .size(typography::SIZE_BODY)
-            .color(if state.current_track.is_some() {
-                color::TEXT_PRIMARY
-            } else {
-                color::TEXT_MUTED
-            }),
+            .color(
+                if state.current_track.is_some() || state.current_source.is_some() {
+                    color::TEXT_PRIMARY
+                } else {
+                    color::TEXT_MUTED
+                }
+            )
+            .width(Length::Fill),
         text(artist_album)
             .size(typography::SIZE_SMALL)
-            .color(color::TEXT_SECONDARY),
+            .color(color::TEXT_SECONDARY)
+            .width(Length::Fill),
+        text(match state.status {
+            PlaybackStatus::Playing => "Playing",
+            PlaybackStatus::Paused => "Paused",
+            PlaybackStatus::Stopped => "Stopped",
+            PlaybackStatus::Loading => "Loading audio...",
+        })
+        .size(typography::SIZE_SMALL)
+        .color(color::TEXT_SECONDARY),
+        text(s.output.description())
+            .size(typography::SIZE_SMALL)
+            .color(color::TEXT_SECONDARY)
+            .width(Length::Fill),
     ]
-    .spacing(2);
+    .spacing(2)
+    .width(Length::Fill);
 
     let left_section = row![
-        Space::with_width(spacing::SM), // Padding before cover art
+        Space::new().width(spacing::SM), // Padding before cover art
         cover_widget,
-        Space::with_width(spacing::MD),
+        Space::new().width(spacing::MD),
         track_info_col,
     ]
     .align_y(iced::Alignment::Center)
-    .width(Length::Fixed(240.0)); // Fixed width for cover + track info
+    .width(Length::Fixed(360.0));
 
     // =========================================================================
     // CENTER SECTION: Transport Controls + Seek Bar
@@ -113,6 +132,9 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
             .padding([spacing::SM, spacing::LG])
             .style(theme::button_primary)
             .on_press(Message::PlayerPause),
+        PlaybackStatus::Loading => button(icon_sized(icons::PLAY, typography::SIZE_HEADING))
+            .padding([spacing::SM, spacing::LG])
+            .style(theme::button_primary),
         _ => button(icon_sized(icons::PLAY, typography::SIZE_HEADING))
             .padding([spacing::SM, spacing::LG])
             .style(theme::button_primary)
@@ -124,9 +146,21 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
         .style(theme::button_ghost)
         .on_press(Message::PlayerNext);
 
-    let transport_controls = row![prev_btn, play_btn, next_btn,]
-        .spacing(spacing::XS)
-        .align_y(iced::Alignment::Center);
+    let transport_controls = row![
+        tooltip(prev_btn, "Previous track (Left)", tooltip::Position::Top),
+        tooltip(
+            play_btn,
+            match state.status {
+                PlaybackStatus::Playing => "Pause (Space)",
+                PlaybackStatus::Loading => "Loading audio — please wait",
+                _ => "Play (Space)",
+            },
+            tooltip::Position::Top,
+        ),
+        tooltip(next_btn, "Next track (Right)", tooltip::Position::Top),
+    ]
+    .spacing(spacing::XS)
+    .align_y(iced::Alignment::Center);
 
     // Time display - show preview position when seeking
     let display_pos = s.seek_preview.unwrap_or_else(|| state.position_fraction());
@@ -154,9 +188,9 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
 
     let seek_row = row![
         time_current,
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         seek_slider,
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         time_total,
     ]
     .align_y(iced::Alignment::Center);
@@ -164,7 +198,7 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
     let center_section = column![transport_controls, seek_row,]
         .spacing(spacing::XS)
         .align_x(iced::Alignment::Center)
-        .width(Length::Fill); // Stretch to fill available space
+        .width(Length::Fixed(260.0));
 
     // =========================================================================
     // RIGHT SECTION: Shuffle/Repeat + Volume + Device
@@ -176,10 +210,26 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
         .style(theme::button_ghost)
         .on_press(Message::PlayerShuffleRandom);
 
-    // Repeat button (for now, just visual - can add repeat mode later)
-    let repeat_btn = button(icon_sized(icons::REPEAT, typography::SIZE_SMALL))
-        .padding([spacing::XS, spacing::SM])
-        .style(theme::button_ghost);
+    let repeat_mode = s
+        .player
+        .as_ref()
+        .map(|player| player.queue().repeat())
+        .unwrap_or(crate::player::RepeatMode::Off);
+    let repeat_btn = button(icon_sized(
+        if repeat_mode == crate::player::RepeatMode::One {
+            icons::REPEAT_ONE
+        } else {
+            icons::REPEAT
+        },
+        typography::SIZE_SMALL,
+    ))
+    .padding([spacing::XS, spacing::SM])
+    .style(if repeat_mode == crate::player::RepeatMode::Off {
+        theme::button_ghost
+    } else {
+        theme::button_active
+    })
+    .on_press_maybe(s.player.as_ref().map(|_| Message::QueueCycleRepeat));
 
     // Volume section
     let volume_display = state.volume * MAX_VOLUME;
@@ -251,17 +301,30 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
     });
 
     let right_section = row![
-        shuffle_btn,
-        repeat_btn,
-        Space::with_width(spacing::SM),
+        tooltip(
+            shuffle_btn,
+            "Play a random selection",
+            tooltip::Position::Top
+        ),
+        tooltip(
+            repeat_btn,
+            match repeat_mode {
+                crate::player::RepeatMode::Off => "Repeat: off — click to repeat all",
+                crate::player::RepeatMode::All => "Repeat: all — click to repeat one",
+                crate::player::RepeatMode::One => "Repeat: one — click to turn off",
+            },
+            tooltip::Position::Top,
+        ),
+        Space::new().width(spacing::SM),
         volume_icon_container,
         volume_slider,
-        Space::with_width(spacing::SM),
+        Space::new().width(spacing::SM),
         device_section,
     ]
     .spacing(spacing::XS)
     .align_y(iced::Alignment::Center)
-    .width(Length::Shrink); // Fixed size, don't stretch or squish
+    .width(Length::Shrink)
+    .wrap();
 
     // =========================================================================
     // ASSEMBLE PLAYER BAR
@@ -271,7 +334,9 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
         row![left_section, center_section, right_section,]
             .spacing(spacing::LG)
             .align_y(iced::Alignment::Center)
-            .padding([spacing::SM, spacing::LG]),
+            .padding([spacing::SM, spacing::LG])
+            .width(Length::Fill)
+            .wrap(),
     )
     .style(|_| container::Style {
         background: Some(iced::Background::Color(color::SURFACE)),
@@ -283,6 +348,6 @@ pub fn player_controls(s: &LoadedState) -> Element<'_, Message> {
         ..Default::default()
     })
     .width(Length::Fill)
-    .height(Length::Fixed(layout::PLAYER_BAR_HEIGHT as f32))
+    .height(Length::Shrink)
     .into()
 }

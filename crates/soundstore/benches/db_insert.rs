@@ -161,10 +161,10 @@ fn batch_operations(c: &mut Criterion) {
             for i in 0..100 {
                 tracks.push(Track {
                     id: black_box(i as i64),
-                    title: black_box(format!("Track {}", i)),
+                    title: black_box(format!("Track {i}")),
                     artist_id: black_box(Some(1)),
                     album_id: black_box(Some(1)),
-                    path: black_box(format!("/music/Artist/Album/{:02} - Track {}.mp3", i, i)),
+                    path: black_box(format!("/music/Artist/Album/{i:02} - Track {i}.mp3")),
                     duration: black_box(Some(180)),
                     track_number: black_box(Some(i as i64)),
                     quality_score: black_box(None),

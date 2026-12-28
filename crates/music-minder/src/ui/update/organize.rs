@@ -91,7 +91,7 @@ fn start_organize(s: &mut LoadedState) -> Task<Message> {
                         if let Err(e) =
                             db::update_track_path(&pool, preview.track_id, &path_str).await
                         {
-                            results.push(Err(format!("DB error: {}", e)));
+                            results.push(Err(format!("DB error: {e}")));
                         } else {
                             undo_log.moves.push(organizer::MoveRecord {
                                 source: src,
@@ -102,7 +102,7 @@ fn start_organize(s: &mut LoadedState) -> Task<Message> {
                         }
                     }
                     Ok(Err(e)) => results.push(Err(format!("{}: {}", preview.source.display(), e))),
-                    Err(e) => results.push(Err(format!("Task error: {}", e))),
+                    Err(e) => results.push(Err(format!("Task error: {e}"))),
                 }
             }
 
@@ -119,15 +119,15 @@ fn finish_organize(s: &mut LoadedState) -> Task<Message> {
     let errors = s.organize_errors.len();
     let success = s.organize_total - errors;
     if errors == 0 {
-        s.status_message = format!("Organized {} files successfully.", success);
-        s.toasts.success(format!("Organized {} files", success));
+        s.status_message = format!("Organized {success} files successfully.");
+        s.toasts.success(format!("Organized {success} files"));
     } else {
         s.status_message = format!(
             "Organized {} of {} files. {} errors.",
             success, s.organize_total, errors
         );
         s.toasts
-            .warning(format!("{} files organized, {} errors", success, errors));
+            .warning(format!("{success} files organized, {errors} errors"));
     }
     s.organize_view = OrganizeView::Input;
     s.organize_preview.clear();
@@ -145,7 +145,7 @@ pub fn handle_undo(s: &mut LoadedState, msg: Message) -> Task<Message> {
                 async move {
                     let log = tokio::task::spawn_blocking(organizer::UndoLog::load)
                         .await
-                        .map_err(|e| format!("Task error: {}", e))?;
+                        .map_err(|e| format!("Task error: {e}"))?;
 
                     let Some(log) = log else {
                         return Err("No undo history available".to_string());
@@ -175,12 +175,12 @@ pub fn handle_undo(s: &mut LoadedState, msg: Message) -> Task<Message> {
         Message::UndoComplete(result) => {
             match result {
                 Ok(n) => {
-                    s.status_message = format!("Undo complete. Restored {} files.", n);
-                    s.toasts.success(format!("Restored {} files", n));
+                    s.status_message = format!("Undo complete. Restored {n} files.");
+                    s.toasts.success(format!("Restored {n} files"));
                     s.can_undo = false;
                 }
                 Err(e) => {
-                    s.status_message = format!("Undo failed: {}", e);
+                    s.status_message = format!("Undo failed: {e}");
                     s.toasts.error("Undo failed");
                 }
             }

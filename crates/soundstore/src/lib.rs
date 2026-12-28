@@ -28,6 +28,7 @@
 //! # }
 //! ```
 
+pub mod catalog;
 pub mod db;
 pub mod metadata;
 pub mod model;

@@ -1,6 +1,6 @@
 //! Audio settings section - device selection, visualization mode.
 
-use iced::widget::{Space, column, container, pick_list, row};
+use iced::widget::{Space, button, column, container, pick_list, row, text};
 use iced::{Alignment, Element, Length};
 
 use crate::ui::icons;
@@ -14,14 +14,28 @@ use super::{section_header, setting_description, setting_label};
 pub fn audio_section(s: &LoadedState) -> Element<'_, Message> {
     column![
         section_header(icons::VOLUME_HIGH, "Audio"),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
+        setting_row(
+            "Output fidelity",
+            "Preference changes do not alter active playback or volume. Reload explicitly to apply.",
+            pick_list(
+                [crate::playback::OutputPreference::DeviceDefault, crate::playback::OutputPreference::PreserveInteger],
+                Some(s.output.requested),
+                |preference| Message::Output(crate::ui::output::OutputMessage::Select(preference)),
+            ).into(),
+        ),
+        text(s.output.description()).size(typography::SIZE_SMALL),
+        setting_description("Preserve integer requires volume 100%, no DSP/resampling/channel mapping, verified lossless integer 16/24/32-bit audio and device I32 at the exact source rate/channels. Unsupported sources/devices fail without fallback. This is software fidelity, not hardware bit-perfect proof. Strict OneDrive probing may fetch/cache ranges."),
+        button("Reload current source")
+            .on_press(Message::Output(crate::ui::output::OutputMessage::Reload)),
+        Space::new().height(spacing::MD),
         // Output device
         setting_row(
             "Output Device",
             "Select which audio device to use for playback",
             device_picker(s),
         ),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Visualization mode
         setting_row(
             "Visualization",
@@ -49,7 +63,7 @@ fn setting_row<'a>(
     ]
     .align_y(Alignment::Center)
     .spacing(spacing::MD)
-    .padding([spacing::SM, 0])
+    .padding([spacing::SM, 0.0])
     .into()
 }
 
@@ -94,7 +108,7 @@ fn dropdown_style(_theme: &iced::Theme, status: pick_list::Status) -> pick_list:
     let background = match status {
         pick_list::Status::Active => color::SURFACE_ELEVATED,
         pick_list::Status::Hovered => color::SURFACE_HOVER,
-        pick_list::Status::Opened => color::SURFACE_HOVER,
+        pick_list::Status::Opened { .. } => color::SURFACE_HOVER,
     };
 
     pick_list::Style {

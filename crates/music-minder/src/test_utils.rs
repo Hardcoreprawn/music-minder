@@ -106,7 +106,7 @@ pub fn mock_track_with_metadata() -> TrackWithMetadata {
 pub fn mock_track_at_path(id: i64, path: &str) -> TrackWithMetadata {
     TrackWithMetadata {
         id,
-        title: format!("Track {}", id),
+        title: format!("Track {id}"),
         path: path.to_string(),
         duration: Some(180),
         track_number: Some(id),

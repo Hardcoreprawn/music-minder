@@ -34,7 +34,7 @@ pub fn find_sidecar_cover(audio_path: &Path) -> Option<CoverArt> {
     // Try each known cover filename
     for name in COVER_FILENAMES {
         for ext in IMAGE_EXTENSIONS {
-            let cover_path = parent.join(format!("{}.{}", name, ext));
+            let cover_path = parent.join(format!("{name}.{ext}"));
             if cover_path.exists() {
                 return load_sidecar_cover(&cover_path);
             }

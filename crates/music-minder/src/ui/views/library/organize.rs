@@ -24,11 +24,11 @@ pub fn organize_section_collapsible(state: &LoadedState) -> Element<'_, Message>
     let header = button(
         row![
             icon_sized(toggle_icon, typography::SIZE_SMALL).color(color::TEXT_MUTED),
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             text("Organize Files")
                 .size(typography::SIZE_HEADING)
                 .color(color::TEXT_SECONDARY),
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             if is_collapsed {
                 text("Click to expand")
                     .size(typography::SIZE_TINY)
@@ -108,14 +108,14 @@ fn organize_input(state: &LoadedState, dest: String) -> Element<'_, Message> {
                 .padding(spacing::SM)
                 .width(Length::Fill)
                 .style(theme::text_input_style),
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             button(text("Browse").size(typography::SIZE_SMALL))
                 .on_press(Message::PickOrganizeDestination)
                 .padding([spacing::SM, spacing::MD])
                 .style(theme::button_secondary),
         ]
         .align_y(iced::Alignment::Center),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         row![
             text_input(
                 "Pattern: {Artist}/{Album}/{TrackNum} - {Title}.{ext}",
@@ -125,12 +125,12 @@ fn organize_input(state: &LoadedState, dest: String) -> Element<'_, Message> {
             .padding(spacing::SM)
             .width(Length::Fill)
             .style(theme::text_input_style),
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             button(text("Preview").size(typography::SIZE_SMALL))
                 .on_press(Message::OrganizePreviewPressed)
                 .padding([spacing::SM, spacing::MD])
                 .style(theme::button_primary),
-            Space::with_width(spacing::XS),
+            Space::new().width(spacing::XS),
             action_button("Undo", undo),
         ]
         .align_y(iced::Alignment::Center),
@@ -143,9 +143,9 @@ fn organize_input(state: &LoadedState, dest: String) -> Element<'_, Message> {
 fn organize_preview(state: &LoadedState, dest: String) -> Element<'_, Message> {
     let n = state.organize_preview.len();
     let title = if state.preview_loading {
-        format!("Loading... {} files so far", n)
+        format!("Loading... {n} files so far")
     } else {
-        format!("{} files will be moved", n)
+        format!("{n} files will be moved")
     };
     let confirm = if state.preview_loading {
         None
@@ -157,16 +157,16 @@ fn organize_preview(state: &LoadedState, dest: String) -> Element<'_, Message> {
         text(title)
             .size(typography::SIZE_BODY)
             .color(color::TEXT_PRIMARY),
-        text(format!("Destination: {}", dest))
+        text(format!("Destination: {dest}"))
             .size(typography::SIZE_TINY)
             .color(color::TEXT_MUTED),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         row![
             button(text("Cancel").size(typography::SIZE_SMALL))
                 .on_press(Message::OrganizeCancelPressed)
                 .padding([spacing::SM, spacing::MD])
                 .style(theme::button_secondary),
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             action_button("Organize Files", confirm),
         ],
     ]
@@ -181,7 +181,7 @@ fn organize_preview(state: &LoadedState, dest: String) -> Element<'_, Message> {
             .into()
     };
 
-    column![header, Space::with_height(spacing::SM), list]
+    column![header, Space::new().height(spacing::SM), list]
         .spacing(0)
         .height(Length::Fixed(300.0))
         .into()
@@ -198,7 +198,7 @@ fn organize_progress(state: &LoadedState) -> Element<'_, Message> {
         .size(typography::SIZE_BODY)
         .color(color::TEXT_PRIMARY),
         if errors > 0 {
-            text(format!("{} errors", errors))
+            text(format!("{errors} errors"))
                 .size(typography::SIZE_SMALL)
                 .color(color::WARNING)
         } else {
@@ -225,9 +225,9 @@ fn virtualized_preview_list(state: &LoadedState) -> Element<'_, Message> {
 
     scrollable(
         column![
-            Space::with_height(Length::Fixed(top)),
+            Space::new().height(Length::Fixed(top)),
             column(items).width(Length::Fill),
-            Space::with_height(Length::Fixed(bottom)),
+            Space::new().height(Length::Fixed(bottom)),
         ]
         .width(Length::Fill),
     )
@@ -259,9 +259,9 @@ fn preview_item<'a>(
     let same = from == to;
 
     let (txt, txt_color) = if same {
-        (format!("{} → (no change)", from), color::TEXT_MUTED)
+        (format!("{from} → (no change)"), color::TEXT_MUTED)
     } else {
-        (format!("{} → {}", from, to), color::TEXT_SECONDARY)
+        (format!("{from} → {to}"), color::TEXT_SECONDARY)
     };
 
     container(text(txt).size(typography::SIZE_TINY).color(txt_color))

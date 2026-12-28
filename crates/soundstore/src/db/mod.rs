@@ -43,7 +43,7 @@ pub const DEFAULT_DB_NAME: &str = "music_minder.db";
 pub fn db_url(path: Option<&std::path::Path>) -> String {
     match path {
         Some(p) => format!("sqlite:{}", p.display()),
-        None => format!("sqlite:{}", DEFAULT_DB_NAME),
+        None => format!("sqlite:{DEFAULT_DB_NAME}"),
     }
 }
 
@@ -354,7 +354,11 @@ pub async fn batch_insert_tracks(
 /// For display purposes, prefer [`get_all_tracks_with_metadata`].
 pub async fn get_all_tracks(pool: &SqlitePool) -> sqlx::Result<Vec<Track>> {
     sqlx::query_as::<_, Track>(
-        "SELECT id, title, artist_id, album_id, path, duration, track_number FROM tracks",
+        r#"SELECT id, title, artist_id, album_id, path, duration, track_number,
+           quality_score, quality_flags, quality_checked_at,
+           acoustid_confidence, musicbrainz_recording_id,
+           enrichment_level, cover_art_available
+           FROM tracks"#,
     )
     .fetch_all(pool)
     .await
@@ -422,7 +426,8 @@ pub async fn get_track_by_id(pool: &SqlitePool, track_id: i64) -> sqlx::Result<O
     sqlx::query_as::<_, Track>(
         r#"SELECT id, title, artist_id, album_id, path, duration, track_number,
            quality_score, quality_flags, quality_checked_at, 
-           acoustid_confidence, musicbrainz_recording_id
+           acoustid_confidence, musicbrainz_recording_id,
+           enrichment_level, cover_art_available
            FROM tracks WHERE id = ?"#,
     )
     .bind(track_id)
@@ -659,10 +664,9 @@ pub async fn get_tracks_sorted_paginated(
         FROM tracks t
         LEFT JOIN artists a ON t.artist_id = a.id
         LEFT JOIN albums al ON t.album_id = al.id
-        ORDER BY {} {} NULLS LAST, t.id ASC
+        ORDER BY {order_clause} {direction_clause} NULLS LAST, t.id ASC
         LIMIT ? OFFSET ?
-        "#,
-        order_clause, direction_clause
+        "#
     );
 
     sqlx::query_as::<_, TrackWithMetadata>(&query)
@@ -1272,6 +1276,8 @@ mod tests {
         let track = get_track_by_id(&pool, track_id).await.unwrap().unwrap();
         assert_eq!(track.title, "Test Song");
         assert_eq!(track.path, "/test/path.mp3");
+        assert_eq!(track.enrichment_level.as_deref(), Some("minimal"));
+        assert_eq!(track.cover_art_available, Some(0));
 
         // Update path
         update_track_path(&pool, track_id, "/new/path.mp3")
@@ -1279,6 +1285,77 @@ mod tests {
             .unwrap();
         let updated = get_track_by_id(&pool, track_id).await.unwrap().unwrap();
         assert_eq!(updated.path, "/new/path.mp3");
+    }
+
+    #[tokio::test]
+    async fn test_track_queries_preserve_quality_and_enrichment() {
+        let pool = init_db("sqlite::memory:").await.unwrap();
+
+        let enriched_id: (i64,) = sqlx::query_as(
+            r#"INSERT INTO tracks (
+                title, path, quality_score, quality_flags, quality_checked_at,
+                acoustid_confidence, musicbrainz_recording_id,
+                enrichment_level, cover_art_available
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id"#,
+        )
+        .bind("Enriched Song")
+        .bind("/test/enriched.mp3")
+        .bind(95_i64)
+        .bind(1_i64)
+        .bind("2025-01-23T00:00:00Z")
+        .bind(0.9_f64)
+        .bind("recording-id")
+        .bind("complete")
+        .bind(1_i64)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let nullable_id: (i64,) = sqlx::query_as(
+            r#"INSERT INTO tracks (title, path, enrichment_level, cover_art_available)
+               VALUES ('Nullable Song', '/test/nullable.mp3', NULL, NULL) RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let tracks = get_all_tracks(&pool).await.unwrap();
+        assert_eq!(tracks.len(), 2);
+
+        for track_id in [enriched_id.0, nullable_id.0] {
+            let listed = tracks.iter().find(|track| track.id == track_id).unwrap();
+            let fetched = get_track_by_id(&pool, track_id).await.unwrap().unwrap();
+
+            for track in [listed, &fetched] {
+                if track_id == enriched_id.0 {
+                    assert_eq!(track.title, "Enriched Song");
+                    assert_eq!(track.quality_score, Some(95));
+                    assert_eq!(track.quality_flags, Some(1));
+                    assert_eq!(
+                        track.quality_checked_at.as_deref(),
+                        Some("2025-01-23T00:00:00Z")
+                    );
+                    assert_eq!(track.acoustid_confidence, Some(0.9));
+                    assert_eq!(
+                        track.musicbrainz_recording_id.as_deref(),
+                        Some("recording-id")
+                    );
+                    assert_eq!(track.enrichment_level.as_deref(), Some("complete"));
+                    assert_eq!(track.cover_art_available, Some(1));
+                } else {
+                    assert_eq!(track.title, "Nullable Song");
+                    assert_eq!(track.quality_score, None);
+                    assert_eq!(track.quality_flags, None);
+                    assert_eq!(track.quality_checked_at, None);
+                    assert_eq!(track.acoustid_confidence, None);
+                    assert_eq!(track.musicbrainz_recording_id, None);
+                    assert_eq!(track.enrichment_level, None);
+                    assert_eq!(track.cover_art_available, None);
+                }
+            }
+        }
+
+        assert!(get_track_by_id(&pool, -1).await.unwrap().is_none());
     }
 
     #[tokio::test]

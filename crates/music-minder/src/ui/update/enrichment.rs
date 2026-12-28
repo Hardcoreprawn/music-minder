@@ -202,14 +202,14 @@ pub fn handle_enrichment(s: &mut LoadedState, msg: Message) -> Task<Message> {
         Message::EnrichmentWriteTagsResult(result) => {
             match result {
                 Ok(count) => {
-                    s.status_message = format!("✓ Tags written ({} fields updated)", count);
-                    s.toasts.success(format!("Tags written ({} fields)", count));
+                    s.status_message = format!("✓ Tags written ({count} fields updated)");
+                    s.toasts.success(format!("Tags written ({count} fields)"));
                     // Reload tracks to show updated metadata
                     return load_tracks_task(s.pool.clone());
                 }
                 Err(e) => {
-                    s.enrichment.last_error = Some(format!("Failed to write tags: {}", e));
-                    s.toasts.error(format!("Failed to write tags: {}", e));
+                    s.enrichment.last_error = Some(format!("Failed to write tags: {e}"));
+                    s.toasts.error(format!("Failed to write tags: {e}"));
                 }
             }
         }
@@ -488,18 +488,15 @@ pub fn handle_enrich_pane(s: &mut LoadedState, msg: Message) -> Task<Message> {
                 .filter(|r| r.status == ResultStatus::Warning)
                 .count();
             let total = s.enrichment_pane.results.len();
-            s.status_message = format!(
-                "Identification complete: {} of {} matched",
-                success_count, total
-            );
+            s.status_message =
+                format!("Identification complete: {success_count} of {total} matched");
 
             // Show appropriate toast
             if success_count == total {
-                s.toasts.success(format!("All {} tracks identified", total));
+                s.toasts.success(format!("All {total} tracks identified"));
             } else if success_count + warning_count > 0 {
                 s.toasts.info(format!(
-                    "{} matched, {} low confidence",
-                    success_count, warning_count
+                    "{success_count} matched, {warning_count} low confidence"
                 ));
             } else {
                 s.toasts.warning("No matches found");
@@ -746,13 +743,13 @@ pub fn handle_enrich_pane(s: &mut LoadedState, msg: Message) -> Task<Message> {
                 ));
 
                 if let Some(ref artist) = result.artist {
-                    report.push_str(&format!("   Artist: {}\n", artist));
+                    report.push_str(&format!("   Artist: {artist}\n"));
                 }
                 if let Some(ref album) = result.album {
-                    report.push_str(&format!("   Album: {}\n", album));
+                    report.push_str(&format!("   Album: {album}\n"));
                 }
                 if let Some(ref error) = result.error {
-                    report.push_str(&format!("   Error: {}\n", error));
+                    report.push_str(&format!("   Error: {error}\n"));
                 }
                 report.push('\n');
             }

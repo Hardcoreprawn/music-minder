@@ -14,10 +14,10 @@ use super::{section_header, setting_description, setting_label};
 pub fn appearance_section(_s: &LoadedState) -> Element<'_, Message> {
     column![
         section_header(icons::SLIDERS, "Appearance"),
-        Space::with_height(spacing::SM),
+        Space::new().height(spacing::SM),
         // Theme selector (placeholder - only dark theme for now)
         setting_row("Theme", "Color scheme for the application", theme_display(),),
-        Space::with_height(spacing::MD),
+        Space::new().height(spacing::MD),
         // Coming soon note
         coming_soon_note(),
     ]
@@ -41,7 +41,7 @@ fn setting_row<'a>(
     ]
     .align_y(Alignment::Center)
     .spacing(spacing::MD)
-    .padding([spacing::SM, 0])
+    .padding([spacing::SM, 0.0])
     .into()
 }
 
@@ -50,7 +50,7 @@ fn theme_display() -> Element<'static, Message> {
     container(
         row![
             icon_sized(icons::MOON, typography::SIZE_SMALL).color(color::PRIMARY),
-            Space::with_width(spacing::XS),
+            Space::new().width(spacing::XS),
             text("Dark")
                 .size(typography::SIZE_BODY)
                 .color(color::TEXT_PRIMARY),
@@ -75,7 +75,7 @@ fn coming_soon_note() -> Element<'static, Message> {
     container(
         row![
             icon_sized(icons::SPARKLE, typography::SIZE_SMALL).color(color::TEXT_MUTED),
-            Space::with_width(spacing::SM),
+            Space::new().width(spacing::SM),
             text("More themes coming soon!")
                 .size(typography::SIZE_SMALL)
                 .color(color::TEXT_MUTED),

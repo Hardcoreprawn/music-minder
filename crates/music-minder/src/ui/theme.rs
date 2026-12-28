@@ -111,11 +111,11 @@ pub mod color {
     );
 
     /// Muted text - hints, disabled, timestamps
-    /// Hex: #71717a
+    /// Hex: #91919b (readable on elevated surfaces)
     pub const TEXT_MUTED: Color = Color::from_rgb(
-        0x71 as f32 / 255.0,
-        0x71 as f32 / 255.0,
-        0x7a as f32 / 255.0,
+        0x91 as f32 / 255.0,
+        0x91 as f32 / 255.0,
+        0x9b as f32 / 255.0,
     );
 
     /// Inverse text - on light/colored backgrounds
@@ -127,19 +127,19 @@ pub mod color {
     // -------------------------------------------------------------------------
 
     /// Primary action color
-    /// Hex: #6366f1
+    /// Hex: #5154d1
     pub const PRIMARY: Color = Color::from_rgb(
-        0x63 as f32 / 255.0,
-        0x66 as f32 / 255.0,
-        0xf1 as f32 / 255.0,
+        0x51 as f32 / 255.0,
+        0x54 as f32 / 255.0,
+        0xd1 as f32 / 255.0,
     );
 
     /// Primary hover state
-    /// Hex: #818cf8
+    /// Hex: #585bdd
     pub const PRIMARY_HOVER: Color = Color::from_rgb(
-        0x81 as f32 / 255.0,
-        0x8c as f32 / 255.0,
-        0xf8 as f32 / 255.0,
+        0x58 as f32 / 255.0,
+        0x5b as f32 / 255.0,
+        0xdd as f32 / 255.0,
     );
 
     /// Primary pressed/muted state
@@ -231,25 +231,25 @@ pub mod color {
 
 pub mod spacing {
     /// Tightest spacing - icon gaps, inline elements
-    pub const XS: u16 = 4;
+    pub const XS: f32 = 4.0;
 
     /// Small spacing - component padding, small gaps
-    pub const SM: u16 = 8;
+    pub const SM: f32 = 8.0;
 
     /// Medium spacing - between related items
-    pub const MD: u16 = 12;
+    pub const MD: f32 = 12.0;
 
     /// Default section spacing - card padding, group separation
-    pub const LG: u16 = 16;
+    pub const LG: f32 = 16.0;
 
     /// Major section spacing - pane padding, large sections
-    pub const XL: u16 = 24;
+    pub const XL: f32 = 24.0;
 
     /// Hero spacing - top-level separation
-    pub const XXL: u16 = 32;
+    pub const XXL: f32 = 32.0;
 
     /// Massive spacing - page-level
-    pub const XXXL: u16 = 48;
+    pub const XXXL: f32 = 48.0;
 }
 
 // =============================================================================
@@ -258,35 +258,35 @@ pub mod spacing {
 
 pub mod layout {
     /// Sidebar width when expanded
-    pub const SIDEBAR_WIDTH: u16 = 200;
+    pub const SIDEBAR_WIDTH: f32 = 200.0;
 
     /// Sidebar width when collapsed (icons only)
-    pub const SIDEBAR_COLLAPSED: u16 = 60;
+    pub const SIDEBAR_COLLAPSED: f32 = 60.0;
 
     /// Context panel width (right side)
-    pub const CONTEXT_PANEL_WIDTH: u16 = 320;
+    pub const CONTEXT_PANEL_WIDTH: f32 = 320.0;
 
     /// Player bar height (bottom)
-    pub const PLAYER_BAR_HEIGHT: u16 = 72;
+    pub const PLAYER_BAR_HEIGHT: f32 = 72.0;
 
     /// Track row height in library list
-    pub const TRACK_ROW_HEIGHT: u16 = 40;
+    pub const TRACK_ROW_HEIGHT: f32 = 40.0;
 
     /// Minimum content width before scrolling
-    pub const MIN_CONTENT_WIDTH: u16 = 600;
+    pub const MIN_CONTENT_WIDTH: f32 = 600.0;
 
     /// Cover art size in Now Playing
-    pub const COVER_ART_LARGE: u16 = 300;
+    pub const COVER_ART_LARGE: f32 = 300.0;
 
     /// Cover art size in player bar
-    pub const COVER_ART_SMALL: u16 = 48;
+    pub const COVER_ART_SMALL: f32 = 48.0;
 
     /// Icon button size
-    pub const ICON_BUTTON_SIZE: u16 = 32;
+    pub const ICON_BUTTON_SIZE: f32 = 32.0;
 
     /// Scrollbar gutter - right padding for scrollable content to prevent clipping
     /// Should match or slightly exceed scrollbar width
-    pub const SCROLLBAR_GUTTER: u16 = 20;
+    pub const SCROLLBAR_GUTTER: f32 = 20.0;
 }
 
 // =============================================================================
@@ -295,22 +295,22 @@ pub mod layout {
 
 pub mod typography {
     /// Hero text - Now Playing track title
-    pub const SIZE_HERO: u16 = 32;
+    pub const SIZE_HERO: f32 = 32.0;
 
     /// Title - Pane headings
-    pub const SIZE_TITLE: u16 = 24;
+    pub const SIZE_TITLE: f32 = 24.0;
 
     /// Heading - Section headings
-    pub const SIZE_HEADING: u16 = 18;
+    pub const SIZE_HEADING: f32 = 18.0;
 
     /// Body - Default text
-    pub const SIZE_BODY: u16 = 14;
+    pub const SIZE_BODY: f32 = 14.0;
 
     /// Small - Secondary info, metadata
-    pub const SIZE_SMALL: u16 = 12;
+    pub const SIZE_SMALL: f32 = 12.0;
 
     /// Tiny - Timestamps, counts
-    pub const SIZE_TINY: u16 = 10;
+    pub const SIZE_TINY: f32 = 10.0;
 }
 
 // =============================================================================
@@ -462,8 +462,8 @@ pub fn button_secondary(_theme: &Theme, status: button::Status) -> button::Style
 /// Ghost button - minimal, for less important actions
 pub fn button_ghost(_theme: &Theme, status: button::Status) -> button::Style {
     let (bg, text) = match status {
-        button::Status::Active => (Color::TRANSPARENT, color::TEXT_MUTED),
-        button::Status::Hovered => (color::SURFACE_HOVER, color::TEXT_SECONDARY),
+        button::Status::Active => (Color::TRANSPARENT, color::TEXT_SECONDARY),
+        button::Status::Hovered => (color::SURFACE_HOVER, color::TEXT_PRIMARY),
         button::Status::Pressed => (color::SURFACE_ELEVATED, color::TEXT_PRIMARY),
         button::Status::Disabled => (Color::TRANSPARENT, color::TEXT_MUTED),
     };
@@ -602,9 +602,9 @@ pub fn text_input_style(_theme: &Theme, status: text_input::Status) -> text_inpu
             color::TEXT_PRIMARY,
             color::PRIMARY,
         ),
-        text_input::Status::Focused => (
+        text_input::Status::Focused { .. } => (
             color::SURFACE,
-            color::PRIMARY,
+            color::TEXT_SECONDARY,
             color::TEXT_MUTED,
             color::TEXT_PRIMARY,
             color::PRIMARY,
@@ -622,7 +622,11 @@ pub fn text_input_style(_theme: &Theme, status: text_input::Status) -> text_inpu
         background: iced::Background::Color(bg),
         border: Border {
             color: border,
-            width: 1.0,
+            width: if matches!(status, text_input::Status::Focused { .. }) {
+                2.0
+            } else {
+                1.0
+            },
             radius: radius::SM.into(),
         },
         icon: color::TEXT_MUTED,
@@ -642,7 +646,7 @@ use iced::widget::scrollable::{Rail, Scroller, Status as ScrollStatus};
 /// Standard scrollbar style
 pub fn scrollbar_style(_theme: &Theme, status: ScrollStatus) -> scrollable::Style {
     let (rail_bg, scroller_color) = match status {
-        ScrollStatus::Active => (color::SURFACE, color::BORDER),
+        ScrollStatus::Active { .. } => (color::SURFACE, color::BORDER),
         ScrollStatus::Hovered { .. } => (color::SURFACE_HOVER, color::BORDER_STRONG),
         ScrollStatus::Dragged { .. } => (color::SURFACE_HOVER, color::PRIMARY),
     };
@@ -653,7 +657,7 @@ pub fn scrollbar_style(_theme: &Theme, status: ScrollStatus) -> scrollable::Styl
             background: Some(iced::Background::Color(rail_bg)),
             border: Border::default(),
             scroller: Scroller {
-                color: scroller_color,
+                background: scroller_color.into(),
                 border: Border {
                     radius: radius::PILL.into(),
                     ..Default::default()
@@ -664,7 +668,7 @@ pub fn scrollbar_style(_theme: &Theme, status: ScrollStatus) -> scrollable::Styl
             background: Some(iced::Background::Color(rail_bg)),
             border: Border::default(),
             scroller: Scroller {
-                color: scroller_color,
+                background: scroller_color.into(),
                 border: Border {
                     radius: radius::PILL.into(),
                     ..Default::default()
@@ -672,6 +676,12 @@ pub fn scrollbar_style(_theme: &Theme, status: ScrollStatus) -> scrollable::Styl
             },
         },
         gap: None,
+        auto_scroll: scrollable::AutoScroll {
+            background: color::SURFACE.into(),
+            border: Border::default(),
+            shadow: iced::Shadow::default(),
+            icon: color::TEXT_PRIMARY,
+        },
     }
 }
 
@@ -761,7 +771,7 @@ pub fn pick_list_icon_only(_theme: &Theme, status: pick_list::Status) -> pick_li
     let bg = match status {
         pick_list::Status::Active => color::SURFACE_ELEVATED,
         pick_list::Status::Hovered => color::SURFACE_HOVER,
-        pick_list::Status::Opened => color::SURFACE_HOVER,
+        pick_list::Status::Opened { .. } => color::SURFACE_HOVER,
     };
 
     pick_list::Style {
@@ -789,5 +799,57 @@ pub fn pick_list_menu(_theme: &Theme) -> menu::Style {
         },
         selected_text_color: color::TEXT_PRIMARY,
         selected_background: iced::Background::Color(color::PRIMARY),
+        shadow: iced::Shadow::default(),
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+
+    fn luminance(color: Color) -> f32 {
+        let linear = |value: f32| {
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    }
+
+    fn contrast(foreground: Color, background: Color) -> f32 {
+        let first = luminance(foreground);
+        let second = luminance(background);
+        (first.max(second) + 0.05) / (first.min(second) + 0.05)
+    }
+
+    #[test]
+    fn action_text_and_secondary_hints_have_readable_contrast() {
+        for style in [button_primary, button_active, button_nav_active] {
+            for status in [
+                button::Status::Active,
+                button::Status::Hovered,
+                button::Status::Pressed,
+            ] {
+                let appearance = style(&Theme::Dark, status);
+                let Some(iced::Background::Color(background)) = appearance.background else {
+                    panic!("Expected a solid action background");
+                };
+                assert!(contrast(appearance.text_color, background) >= 4.5);
+            }
+        }
+        assert!(contrast(color::TEXT_MUTED, color::SURFACE_ELEVATED) >= 4.5);
+    }
+
+    #[test]
+    fn focus_indicator_is_visible_against_the_input_surface() {
+        let active = text_input_style(&Theme::Dark, text_input::Status::Active);
+        for is_hovered in [false, true] {
+            let focused =
+                text_input_style(&Theme::Dark, text_input::Status::Focused { is_hovered });
+            assert!(focused.border.width > active.border.width);
+            assert!(contrast(focused.border.color, color::SURFACE) >= 3.0);
+        }
     }
 }

@@ -2,6 +2,7 @@
 name = "music-minder"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -28,6 +29,7 @@ sqlx = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 toml = { workspace = true }
 urlencoding = { workspace = true }
 tracing = { workspace = true }
@@ -39,6 +41,7 @@ symphonium = { path = "../symphonium" }
 soundstore = { path = "../soundstore" }
 discographer = { path = "../discographer" }
 musicographer = { path = "../music_journo" }
+onedrive.workspace = true
 souvlaki = { workspace = true }
 async-trait = { workspace = true }
 async-stream = { workspace = true }

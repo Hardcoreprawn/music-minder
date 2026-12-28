@@ -2,6 +2,42 @@
 
 use std::path::PathBuf;
 
+/// Open the provider-generated HTTPS authorization URL without a command shell.
+pub fn open_auth_browser(url: &str) -> Result<(), onedrive::AuthError> {
+    validate_auth_url(url)?;
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("rundll32.exe");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command
+        .arg(url)
+        .spawn()
+        .map_err(|_| onedrive::AuthError::Operation("Could not open the system browser".into()))?;
+    Ok(())
+}
+
+fn validate_auth_url(url: &str) -> Result<(), onedrive::AuthError> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| onedrive::AuthError::InvalidInput("invalid authorization URL"))?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("login.microsoftonline.com")
+        || parsed.port().is_some_and(|port| port != 443)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(onedrive::AuthError::InvalidInput(
+            "unexpected authorization origin",
+        ));
+    }
+    Ok(())
+}
+
 /// Get the user's Music folder, with fallbacks for various OS configurations.
 ///
 /// Checks in order:
@@ -45,6 +81,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browser_helper_accepts_only_the_microsoft_authorization_origin() {
+        assert!(
+            validate_auth_url(
+                "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?client_id=public"
+            )
+            .is_ok()
+        );
+        for url in [
+            "https://login.microsoftonline.com.evil.example/authorize",
+            "http://login.microsoftonline.com/authorize",
+            "https://user@login.microsoftonline.com/authorize",
+            "not a URL",
+        ] {
+            assert!(validate_auth_url(url).is_err(), "accepted {url}");
+        }
+    }
+
+    #[test]
     fn get_music_folder_returns_valid_path() {
         let path = get_user_music_folder();
         // Should return some path (even if it's current dir)
@@ -55,7 +109,7 @@ mod tests {
     fn get_music_folder_returns_existing_path() {
         let path = get_user_music_folder();
         // The returned path should exist (we check existence in the function)
-        assert!(path.exists(), "Returned path should exist: {:?}", path);
+        assert!(path.exists(), "Returned path should exist: {path:?}");
     }
 
     #[test]
@@ -64,8 +118,7 @@ mod tests {
         // Should be a directory, not a file
         assert!(
             path.is_dir(),
-            "Returned path should be a directory: {:?}",
-            path
+            "Returned path should be a directory: {path:?}"
         );
     }
 
