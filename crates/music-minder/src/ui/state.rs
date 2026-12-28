@@ -142,7 +142,6 @@ pub struct LoadedState {
 
     // Search and filter state
     pub search_query: String,
-    pub filtered_indices: Vec<usize>, // Indices into `tracks` that match search/filters
     pub sort_column: SortColumn,
     pub sort_ascending: bool,
     pub filter_format: Option<String>, // None = all formats, Some("FLAC") = only FLAC
@@ -233,7 +232,7 @@ pub struct LoadedState {
     // Selection tracking for keyboard navigation
     /// Which list has keyboard focus (Library or Queue)
     pub focused_list: FocusedList,
-    /// Selected index in the library list (into filtered_indices or tracks)
+    /// Selected index in the combined library entries.
     pub library_selection: Option<usize>,
     /// Selected index in the queue list
     pub queue_selection: Option<usize>,

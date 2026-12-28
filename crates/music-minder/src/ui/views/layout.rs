@@ -59,16 +59,8 @@ pub fn loaded_view(s: &LoadedState) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(|_| theme::container_style(color::SURFACE));
 
-    let base_layout: Element<'_, Message> = column![
-        row![sidebar, content_area].height(Length::Fill),
-        activity,
-        player_bar,
-    ]
-    .spacing(0)
-    .into();
-
-    // Build stack of overlays
-    let mut layers: Vec<Element<'_, Message>> = vec![base_layout];
+    let mut layers: Vec<Element<'_, Message>> =
+        vec![row![sidebar, content_area].height(Length::Fill).into()];
 
     // Track detail modal (if open)
     if let Some(modal) = track_detail_modal(s) {
@@ -80,11 +72,15 @@ pub fn loaded_view(s: &LoadedState) -> Element<'_, Message> {
         layers.push(toasts);
     }
 
-    if layers.len() == 1 {
+    let content = if layers.len() == 1 {
         layers.pop().unwrap()
     } else {
-        iced::widget::stack(layers).into()
-    }
+        iced::widget::stack(layers)
+            .height(Length::Fill)
+            .clip(true)
+            .into()
+    };
+    column![content, activity, player_bar].spacing(0).into()
 }
 
 /// Watcher status indicator - shows if background scanning is active

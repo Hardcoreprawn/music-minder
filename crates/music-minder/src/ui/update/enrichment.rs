@@ -223,13 +223,9 @@ pub fn handle_enrich_pane(s: &mut LoadedState, msg: Message) -> Task<Message> {
     match msg {
         // Track selection
         Message::EnrichAddFromLibrary => {
-            // Get currently selected/filtered tracks from library
-            // For now, add all filtered tracks (or first 50 if too many)
-            let indices_to_add: Vec<usize> = if s.filtered_indices.is_empty() {
-                (0..s.tracks.len().min(50)).collect()
-            } else {
-                s.filtered_indices.iter().take(50).copied().collect()
-            };
+            let indices_to_add = super::super::cloud::local_library_indices(&s.library_entries)
+                .into_iter()
+                .take(50);
 
             for idx in indices_to_add {
                 if !s.enrichment_pane.selected_tracks.contains(&idx) {

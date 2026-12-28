@@ -6,7 +6,7 @@
 
 #### PR #48 review follow-up
 
-- Addressed eighteen review comments: metadata-only cache hole
+- Addressed twenty review comments: metadata-only cache hole
   planning, bounded Graph range downloads, real-schema native fixture checks,
   strict queue boundaries and stopped toggles, seek/volume preparation
   invalidation, cancellable initial device authorization and token installation,
@@ -15,6 +15,12 @@
   with in-memory signed URL reuse, stopped remote seek protection, Ctrl-C
   interruption of strict CLI probes, pause preparation invalidation, and
   cancellation-aware catalog rollback before commit.
+- The final two UI findings use the displayed library order for local
+  enrichment, remove the obsolete independently sorted index, and constrain
+  toast/detail overlays to the main content above the activity/player rows.
+  Ten focused cloud-state, library ordering/filtering and toast tests passed.
+  This preserves access to transport controls as the footer wraps; native
+  narrow-window visual verification remains outstanding.
 - Native Rust 1.88 selected workspace library tests passed: **434 passed,
   0 failed, 2 ignored, 3 device probes filtered**. Strict workspace all-target
   Clippy, formatting and the native executable build passed.

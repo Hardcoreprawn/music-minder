@@ -198,7 +198,6 @@ pub fn handle_db_init(
                 },
                 // Search and filter state
                 search_query: String::new(),
-                filtered_indices: vec![],
                 sort_column: SortColumn::Title,
                 sort_ascending: true,
                 filter_format: None,

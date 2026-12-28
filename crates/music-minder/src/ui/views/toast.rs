@@ -12,7 +12,7 @@
 
 use crate::ui::icons::{self, icon_sized};
 use crate::ui::messages::Message;
-use crate::ui::theme::{color, layout, spacing, typography};
+use crate::ui::theme::{color, spacing, typography};
 use iced::widget::{Space, button, container, row, text};
 use iced::{Element, Length, Padding};
 use std::time::{Duration, Instant};
@@ -225,7 +225,7 @@ fn toast_view(toast: &Toast) -> Element<'_, Message> {
 }
 
 /// Render the toast container overlay
-/// This should be stacked on top of the main content
+/// Stack within the main content area, above the activity strip and player.
 pub fn toast_overlay(queue: &ToastQueue) -> Option<Element<'_, Message>> {
     let toasts: Vec<_> = queue.visible().collect();
 
@@ -241,7 +241,6 @@ pub fn toast_overlay(queue: &ToastQueue) -> Option<Element<'_, Message>> {
         .align_x(iced::Alignment::End);
 
     // Position at bottom-right with padding
-    // Clear both the player bar and the last-action status strip.
     let overlay = container(toast_column)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -250,10 +249,7 @@ pub fn toast_overlay(queue: &ToastQueue) -> Option<Element<'_, Message>> {
         .padding(Padding {
             top: 0.0,
             right: spacing::XL,
-            bottom: layout::PLAYER_BAR_HEIGHT
-                + spacing::XL
-                + typography::SIZE_SMALL
-                + 2.0 * spacing::XS,
+            bottom: spacing::XL,
             left: 0.0,
         });
 

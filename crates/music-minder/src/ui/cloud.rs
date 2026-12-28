@@ -699,6 +699,17 @@ struct LibraryOrdering<'a> {
     lossless: Option<bool>,
 }
 
+/// Local enrichment follows the displayed order and never includes cloud rows.
+pub(super) fn local_library_indices(entries: &[LibraryEntry]) -> Vec<usize> {
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            LibraryEntry::Local(index) => Some(*index),
+            LibraryEntry::Cloud(_) => None,
+        })
+        .collect()
+}
+
 fn build_library_entries(order: LibraryOrdering<'_>) -> Vec<LibraryEntry> {
     let query = order.query.to_lowercase();
     let mut entries = Vec::new();
@@ -1026,6 +1037,50 @@ mod tests {
     }
 
     #[test]
+    fn enrichment_uses_displayed_metadata_order_and_excludes_cloud_rows() {
+        use super::super::state::SortColumn;
+        let tracks: Vec<_> = (0..52)
+            .map(|index| crate::db::TrackWithMetadata {
+                id: index,
+                title: format!("Track {index}"),
+                path: format!("{index}.flac"),
+                duration: (index != 0).then_some(index),
+                track_number: None,
+                artist_name: String::new(),
+                album_name: String::new(),
+                year: (index != 0).then_some(2000 + index),
+                quality_score: None,
+                quality_flags: None,
+            })
+            .collect();
+        for sort_column in [SortColumn::Year, SortColumn::Duration] {
+            let entries = build_library_entries(LibraryOrdering {
+                tracks: &tracks,
+                cloud_tracks: &[],
+                query: "",
+                local_only: false,
+                sort_column,
+                ascending: true,
+                format: None,
+                lossless: None,
+            });
+            let indices = local_library_indices(&entries);
+            assert_eq!(&indices[..50], &(1..=50).collect::<Vec<_>>());
+            assert_eq!(indices.last(), Some(&0));
+        }
+        assert_eq!(
+            local_library_indices(&[
+                LibraryEntry::Cloud(0),
+                LibraryEntry::Local(3),
+                LibraryEntry::Local(1),
+            ]),
+            vec![3, 1]
+        );
+        assert!(local_library_indices(&[]).is_empty());
+        assert!(local_library_indices(&[LibraryEntry::Cloud(0)]).is_empty());
+    }
+
+    #[test]
     fn gui_errors_are_actionable_without_echoing_provider_details() {
         let sensitive = "access-token signed-download-url";
         let error = anyhow::anyhow!(onedrive::AuthError::Operation(sensitive.into()));
@@ -1082,6 +1137,12 @@ mod tests {
             })
         };
         let ascending = build("", true, false, None, SortColumn::Title);
+        for query in ["LOCAL ARTIST", "local album", "library.flac"] {
+            assert_eq!(
+                build(query, true, false, None, SortColumn::Title),
+                vec![LibraryEntry::Local(0)]
+            );
+        }
         assert_eq!(
             ascending,
             vec![LibraryEntry::Cloud(0), LibraryEntry::Local(0)]
